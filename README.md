@@ -7,7 +7,8 @@
 - 방향 선택 (기점 방면 / 회차점 방면)
 - 정류장 선택
 - 출퇴근 시간대 지정 (요일 + 시작/끝 시간)
-- 20분 전 · 15분 전 알림 (끄고 켤 수 있음)
+- 도착 알림 기준을 30·20·15·10·5분 중에서 여러 개 골라 켜고 끌 수 있음
+- 큰 글씨 도착판, 다다음 버스, 빈자리 표시
 
 ## 데이터
 
@@ -18,4 +19,4 @@
 `v1.2.3` 형식의 태그를 푸시하면 GitHub Actions 가 서명된 릴리스 APK 를 만들어 GitHub Release 에 올립니다.
 
 - APK 이름: `BusArrival-<버전>-release.apk`
-- 서명 키는 개인용이라 저장소의 `keystore/release.p12` 를 씁니다.
+- 서명 키는 GitHub Actions Secrets(`BUSARRIVAL_KEYSTORE_BASE64`·`BUSARRIVAL_KEYSTORE_PASSWORD`·`BUSARRIVAL_KEY_PASSWORD`)에만 있고 저장소에는 없습니다.

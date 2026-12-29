@@ -59,13 +59,11 @@ class Prefs(context: Context) {
         get() = sp.getString("days", "2,3,4,5,6") ?: "2,3,4,5,6"
         set(v) { sp.edit().putString("days", v).apply() }
 
-    var alert20: Boolean
-        get() = sp.getBoolean("alert20", true)
-        set(v) { sp.edit().putBoolean("alert20", v).apply() }
-
-    var alert15: Boolean
-        get() = sp.getBoolean("alert15", true)
-        set(v) { sp.edit().putBoolean("alert15", v).apply() }
+    /** 알림 기준(분). 30·20·15·10·5분 중 여러 개 고를 수 있다. 기본 20·15분. */
+    var alertMins: Set<Int>
+        get() = (sp.getString("alertMins", "20,15") ?: "20,15")
+            .split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.toSet()
+        set(v) { sp.edit().putString("alertMins", v.sortedDescending().joinToString(",")).apply() }
 
     fun inWindow(cal: Calendar): Boolean {
         val dow = cal.get(Calendar.DAY_OF_WEEK)
@@ -83,13 +81,11 @@ class Prefs(context: Context) {
         get() = sp.getString("alertVeh", "") ?: ""
         set(v) { sp.edit().putString("alertVeh", v).apply() }
 
-    var alerted20: Boolean
-        get() = sp.getBoolean("alerted20", false)
-        set(v) { sp.edit().putBoolean("alerted20", v).apply() }
-
-    var alerted15: Boolean
-        get() = sp.getBoolean("alerted15", false)
-        set(v) { sp.edit().putBoolean("alerted15", v).apply() }
+    /** 이 버스·이 날에 이미 보낸 알림 기준(분) */
+    var alertedMins: Set<Int>
+        get() = (sp.getString("alertedMins", "") ?: "")
+            .split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+        set(v) { sp.edit().putString("alertedMins", v.joinToString(",")).apply() }
 }
 
 /** 알림 띄우기 */
@@ -105,14 +101,17 @@ object Notify {
         }
     }
 
-    fun alert(ctx: Context, p: Prefs, a: Arrival) {
+    fun alert(ctx: Context, p: Prefs, a: Arrival, threshold: Int = 0) {
         ensureChannel(ctx)
-        val title = "${p.routeNm}번 버스 ${a.predictTime1}분 후 도착"
+        val eta = if (a.predictTime1 <= 0) "곧 도착" else "${a.predictTime1}분 후 도착"
+        val title = "${p.routeNm}번 버스 $eta"
         val text = buildString {
+            if (threshold > 0) append("${threshold}분 전 알림 · ")
             append(p.stationName)
             if (p.directionLabel.isNotEmpty()) append(" · ").append(p.directionLabel)
             if (a.stationNm1.isNotEmpty()) append(" · 지금 ").append(a.stationNm1)
             if (a.locationNo1 > 0) append(" (").append(a.locationNo1).append("정류장 전)")
+            if (a.plateNo1.isNotEmpty()) append(" · ").append(a.plateNo1)
             if (a.predictTime2 > 0) append(" · 다음 버스 ").append(a.predictTime2).append("분")
         }
         val n = NotificationCompat.Builder(ctx, CHANNEL)
@@ -126,29 +125,27 @@ object Notify {
         (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(1, n)
     }
 
-    /** 임계값(20·15분)을 새로 넘었으면 알림을 띄운다 */
+    /** 고른 기준(예: 20·15·10분)을 새로 넘었으면 알림을 띄운다 */
     fun maybeAlert(ctx: Context, p: Prefs, a: Arrival, now: Calendar): Boolean {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(now.time)
         if (p.alertDate != date || p.alertVeh != a.vehId1) {
             p.alertDate = date
             p.alertVeh = a.vehId1
-            p.alerted20 = false
-            p.alerted15 = false
+            p.alertedMins = emptySet()
         }
         val t = a.predictTime1
         if (t < 0) return false
-        if (p.alert15 && t <= 15 && !p.alerted15) {
-            p.alerted15 = true
-            p.alerted20 = true
-            alert(ctx, p, a)
-            return true
-        }
-        if (p.alert20 && t <= 20 && !p.alerted20) {
-            p.alerted20 = true
-            alert(ctx, p, a)
-            return true
-        }
-        return false
+        val mins = p.alertMins
+        if (mins.isEmpty()) return false
+        val alerted = p.alertedMins
+        val crossed = mins.filter { it >= t }
+        val fresh = crossed.filter { it !in alerted }
+        if (fresh.isEmpty()) return false
+        // 여러 기준을 한 번에 넘었으면 가장 임박한 기준으로 한 번만 알린다
+        val chosen = fresh.min()
+        p.alertedMins = alerted + crossed
+        alert(ctx, p, a, chosen)
+        return true
     }
 }
 
@@ -170,7 +167,8 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         Notify.maybeAlert(applicationContext, p, arrival, now)
 
         // 버스가 가까우면 1분 뒤, 아니면 3분 뒤에 다시 본다 (출퇴근 시간대 동안만 이어짐)
-        val delayMin = if (arrival.predictTime1 in 1..25) 1L else 3L
+        val near = (p.alertMins.maxOrNull() ?: 20) + 5
+        val delayMin = if (arrival.predictTime1 in 1..near) 1L else 3L
         WorkManager.getInstance(applicationContext).enqueueUniqueWork(
             "fast",
             ExistingWorkPolicy.REPLACE,
