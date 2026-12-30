@@ -98,16 +98,32 @@ class MainActivity : StyledActivity() {
     private var arrival: Arrival? = null
     private var asOfText: String = ""
     private var myLoc: Pair<Double, Double>? = null
+    /** myLoc 의 측위 시각(ms). 이 시각이 5분보다 오래되면 자동 반경 판정을 건너뛴다 */
+    private var myLocTime: Long = 0L
     private var loadingId: String? = null
+    private val requestGuard = RequestGuard()
+    private var loadingSeq: Long = 0L
+    private var manualQueued = false
     private var nextRefreshAt = 0L
+    private var lastCaptureAt = 0L
+    /** 반경 밖 안내를 표시 중인지 — updateAsOf 가 그 문구를 덮어쓰지 않게 한다 */
+    private var farMode = false
+    /** 수동 새로고침이 반경 밖에서 성공했을 때 보여 줄 작은 안내 */
+    private var farHint = ""
+    /** 반경 밖 스냅샷을 이미 쓴 설정 id (상태 전환 시에만 쓴다) */
+    private var farSnapshotKey: String? = null
+    /** 알림 탭으로 임시로 히어로에 고정할 설정 id */
+    private var heroOverrideId: String? = null
 
     private val ticker = object : Runnable {
         override fun run() {
             if (!resumed || currentTab != TAB_MONITOR) return
             updateAsOf()
+            val now = System.currentTimeMillis()
             val s = heroSetting
-            if (s != null && loadingId == null && nextRefreshAt > 0 && System.currentTimeMillis() >= nextRefreshAt) {
-                captureLocation()
+            if (s != null && loadingSeq == 0L && nextRefreshAt > 0 && now >= nextRefreshAt) {
+                // 위치 갱신은 60초에 한 번만 (매초 requestSingleUpdate 하지 않는다)
+                if (now - lastCaptureAt >= LOC_CAPTURE_INTERVAL_MS) captureLocation()
                 refreshArrival(false)
             }
             ui.postDelayed(this, 1000)
@@ -117,6 +133,7 @@ class MainActivity : StyledActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        heroOverrideId = intent?.getStringExtra("settingId")?.takeIf { it.isNotEmpty() }
         AlertWorker.ensurePeriodic(this)
         Notify.ensureChannels(this)
         currentTab = savedInstanceState?.getInt(KEY_TAB, TAB_MONITOR)?.coerceIn(0, TAB_COUNT - 1) ?: TAB_MONITOR
@@ -563,7 +580,8 @@ class MainActivity : StyledActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // 알림·위젯에서 열면 항상 모니터링 탭으로
+        // 알림을 누르면 그 알림의 정류장을 잠시 히어로로 고정하고 모니터링 탭으로
+        intent.getStringExtra("settingId")?.takeIf { it.isNotEmpty() }?.let { heroOverrideId = it }
         showTab(TAB_MONITOR, fromUser = false)
         reload(refetch = true)
     }
@@ -572,6 +590,8 @@ class MainActivity : StyledActivity() {
         super.onPause()
         resumed = false
         stopTicker()
+        // 알림으로 연 정류장 고정은 이번 화면 표시 동안만 유지한다
+        heroOverrideId = null
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -685,6 +705,7 @@ class MainActivity : StyledActivity() {
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) return
+        lastCaptureAt = System.currentTimeMillis()
         try {
             val lm = getSystemService(LOCATION_SERVICE) as LocationManager
             var best: Location? = null
@@ -696,9 +717,17 @@ class MainActivity : StyledActivity() {
                 val l = try { lm.getLastKnownLocation(prov) } catch (e: SecurityException) { null } ?: continue
                 if (best == null || l.time > best.time) best = l
             }
-            if (best != null) saveLocation(best, false)
+            // 마지막으로 알려진 위치는 5분 이내로 신선할 때만 채택한다.
+            // 더 오래된 위치로는 myLoc / 자동 반경 판정을 덮지 않는다.
+            val now = System.currentTimeMillis()
+            if (best != null && now - best.time <= Loc.FRESH_MS) saveLocation(best, false)
             val listener = object : LocationListener {
-                override fun onLocationChanged(location: Location) { saveLocation(location, true) }
+                override fun onLocationChanged(location: Location) {
+                    // 콜백으로 온 위치도 오래된 값이면 버린다
+                    if (System.currentTimeMillis() - location.time <= Loc.FRESH_MS) {
+                        saveLocation(location, true)
+                    }
+                }
             }
             val prov = if (fine) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
             try {
@@ -718,12 +747,25 @@ class MainActivity : StyledActivity() {
         prefs.lastLng = l.longitude
         prefs.lastLocTime = l.time
         myLoc = l.latitude to l.longitude
+        myLocTime = l.time
         if (notify) ui.post {
             if (!isFinishing) {
                 reload(refetch = true)
                 stopsPanel.refresh()
             }
         }
+    }
+
+    /** 자동 반경 판정에 쓸 수 있는 신선한 위치인지 (5분 이내) */
+    private fun hasFreshLoc(): Boolean =
+        myLoc != null && myLocTime > 0L && System.currentTimeMillis() - myLocTime <= Loc.FRESH_MS
+
+    /** 현재 위치가 반경 밖이면 그 거리(m), 아니면 null. 오래된 위치면 판정하지 않는다 */
+    private fun farDistance(s: BusSetting): Double? {
+        val radius = prefs.autoDisableRadiusM
+        if (radius <= 0 || !hasFreshLoc()) return null
+        val d = distTo(s) ?: return null
+        return if (d > radius) d else null
     }
 
     // ───────────────────────── 탭 간 공용 ─────────────────────────
@@ -769,11 +811,19 @@ class MainActivity : StyledActivity() {
     // ───────────────────────── 도착 정보 ─────────────────────────
 
     private fun reload(refetch: Boolean = true) {
-        if (myLoc == null) myLoc = Loc.last(this, prefs)
+        if (myLoc == null) {
+            myLoc = Loc.last(this, prefs)
+            myLocTime = 0L // 저장값으로 되살린 위치는 신선하다고 보지 않는다 (captureLocation 이 신선하면 채운다)
+        }
         val prevHero = heroSetting
         settings = prefs.loadSettings()
         val enabled = settings.filter { it.enabled }
-        heroSetting = enabled.firstOrNull { it.pinned }
+        // 알림을 타고 들어온 정류장이 있으면 잠시 그 설정을 히어로로 보여 준다
+        val override = heroOverrideId?.let { id ->
+            enabled.firstOrNull { it.id == id } ?: settings.firstOrNull { it.id == id }
+        }
+        heroSetting = override
+            ?: enabled.firstOrNull { it.pinned }
             ?: enabled.mapNotNull { s -> distTo(s)?.let { s to it } }.minByOrNull { it.second }?.first
             ?: enabled.firstOrNull() ?: settings.firstOrNull()
         countPill.text = if (settings.isEmpty()) "＋ 정류장" else "정류장 ${settings.size}개"
@@ -781,11 +831,13 @@ class MainActivity : StyledActivity() {
         val cur = heroSetting
         if (cur == null) {
             arrival = null
-            loadingId = null
+            invalidateInFlight()
+            farMode = false
             showEmptyMonitoring()
             renderQuickActions()
             return
         }
+        if (prefs.lastHeroSettingId != cur.id) prefs.lastHeroSettingId = cur.id
         emptyMonitor.visibility = View.GONE
         hero.visibility = View.VISIBLE
         renderQuickActions()
@@ -795,6 +847,10 @@ class MainActivity : StyledActivity() {
         if (!same) {
             arrival = null
             asOfText = ""
+            farMode = false
+            farHint = ""
+            farSnapshotKey = null
+            invalidateInFlight()
         }
         if (refetch || !same || arrival == null) {
             refreshArrival(false)
@@ -802,6 +858,13 @@ class MainActivity : StyledActivity() {
             renderArrival()
             updateBanner()
         }
+    }
+
+    private fun invalidateInFlight() {
+        requestGuard.invalidate()
+        loadingSeq = 0L
+        loadingId = null
+        manualQueued = false
     }
 
     private fun showEmptyMonitoring() {
@@ -818,7 +881,7 @@ class MainActivity : StyledActivity() {
         heroRoute.text = "버스에타"
         heroBadge.visibility = View.GONE
         heroDirection.text = ""
-        heroBig.text = "—"
+        resetHeroBig("—")
         heroUnit.text = ""
         heroUrgency.visibility = View.GONE
         heroSeat.visibility = View.GONE
@@ -832,6 +895,12 @@ class MainActivity : StyledActivity() {
         errorCard.visibility = View.GONE
     }
 
+    /** 히어로 큰 숫자 영역을 기본 크기(74sp)로 되돌린다 (상태 문구 때는 작게 쓴다) */
+    private fun resetHeroBig(text: String) {
+        heroBig.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 74f)
+        heroBig.text = text
+    }
+
     private fun refreshArrival(manual: Boolean) {
         val s = heroSetting
         if (s == null) {
@@ -840,26 +909,50 @@ class MainActivity : StyledActivity() {
         }
         if (s.stationId.isEmpty()) {
             swipe.isRefreshing = false
+            nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
             showPlaceholder()
             return
         }
         val radius = prefs.autoDisableRadiusM
-        val d = distTo(s)
-        if (radius > 0 && d != null && d > radius) {
+        val farD = farDistance(s)
+        // 자동 갱신만 반경 밖에서 막는다. 수동 새로고침(당겨서/↻ 버튼)은 항상 GBIS 를 부른다.
+        if (!manual && farD != null) {
             arrival = null
-            loadingId = null
+            invalidateInFlight()
             swipe.isRefreshing = false
             errorCard.visibility = View.GONE
-            renderFar(s, d, radius)
-            prefs.setWidgetSnapshot(WidgetSnapshot.fromArrival(s, null, System.currentTimeMillis(), "정류장 반경 밖에 있어요"))
-            WidgetUpdater.updateAllWidgets(applicationContext)
+            farHint = ""
+            renderFar(s, farD, radius)
+            // 반경 밖 스냅샷은 상태가 바뀔 때(설정 id 가 달라질 때)만 한 번 쓴다
+            if (farSnapshotKey != s.id) {
+                farSnapshotKey = s.id
+                val prev = prefs.widgetSnapshot()
+                prefs.setWidgetSnapshot(WidgetSnapshot.fromError(prev, s, System.currentTimeMillis(), "정류장 반경 밖에 있어요"))
+                WidgetUpdater.updateAllWidgetsAsync(applicationContext)
+            }
+            // 반경 밖 분기에서도 다음 자동 갱신 시각을 다시 잡아 1초 무한루프를 막는다
+            nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
+            updateAsOf()
             return
         }
-        if (loadingId == s.id && !manual) return
+        farSnapshotKey = null
+        if (loadingSeq != 0L) {
+            // 진행 중인 요청이 있으면 큐에 쌓지 않는다. 수동이면 끝난 뒤 한 번만 다시 요청한다
+            if (manual) {
+                manualQueued = true
+                swipe.isRefreshing = false
+                heroRefresh.text = "↻ 갱신 중"
+            }
+            return
+        }
+        manualQueued = false
+        val seq = requestGuard.next()
+        loadingSeq = seq
         loadingId = s.id
+        farHint = if (manual && farD != null) "📍 정류장에서 ${fmtDist(farD)} 떨어져 있어 자동 알림은 쉬어요" else ""
         errorCard.visibility = View.GONE
         heroRefresh.text = "↻ 갱신 중"
-        if (arrival == null) renderLoading()
+        if (arrival == null && !farMode) renderLoading()
         updateAsOf()
 
         val stationId = s.stationId
@@ -869,38 +962,47 @@ class MainActivity : StyledActivity() {
             val result: Result<List<Arrival>> = runCatching { Gbis.arrivals(stationId) }
             ui.post {
                 if (isFinishing || isDestroyed) return@post
-                if (loadingId != setting.id) {
-                    swipe.isRefreshing = false
-                    return@post
-                }
+                // 가장 최근 요청의 응답만 반영한다 (이전 요청·무효화된 요청은 버림)
+                if (!requestGuard.isLatest(seq)) return@post
+                loadingSeq = 0L
                 loadingId = null
                 swipe.isRefreshing = false
                 heroRefresh.text = "↻ 새로고침"
                 nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
                 val cur = heroSetting
-                if (cur == null || cur.id != setting.id) return@post
+                if (cur == null || cur.id != setting.id) {
+                    if (manualQueued) {
+                        manualQueued = false
+                        refreshArrival(true)
+                    }
+                    return@post
+                }
+                val now = System.currentTimeMillis()
 
                 result.onSuccess { list ->
+                    farMode = false
                     errorCard.visibility = View.GONE
                     arrival = list.firstOrNull { it.routeId == routeId }
                     asOfText = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
                     renderArrival()
                     updateBanner()
                     handleOneOffs(setting, arrival)
+                    val prev = prefs.widgetSnapshot()
                     prefs.setWidgetSnapshot(
-                        WidgetSnapshot.fromArrival(
-                            setting, arrival, System.currentTimeMillis(),
+                        WidgetSnapshot.fromFetch(
+                            prev, setting, arrival, now,
                             if (arrival == null) "지금은 이 노선 도착 정보가 없어요" else ""
                         )
                     )
-                    WidgetUpdater.updateAllWidgets(applicationContext)
+                    WidgetUpdater.updateAllWidgetsAsync(applicationContext)
                 }.onFailure { e ->
                     val msg = (e as? GbisException)?.message ?: "도착 정보를 불러오지 못했어요"
+                    farMode = false
                     showError(msg)
                     if (arrival == null) {
                         heroStation.text = "📍 ${setting.stationName}"
                         heroRoute.text = "${setting.routeNm}번"
-                        heroBig.text = "—"
+                        resetHeroBig("—")
                         heroUnit.text = ""
                         heroUrgency.visibility = View.GONE
                         heroSeat.visibility = View.GONE
@@ -909,6 +1011,14 @@ class MainActivity : StyledActivity() {
                         heroMeta.text = "인터넷 연결을 확인하고 다시 시도해 주세요"
                         nextWrap.visibility = View.GONE
                     }
+                    // 위젯에도 실패를 기록하되 마지막 정상값과 성공 시각은 유지한다 (W2)
+                    val prev = prefs.widgetSnapshot()
+                    prefs.setWidgetSnapshot(WidgetSnapshot.fromFetch(prev, setting, null, now, msg))
+                    WidgetUpdater.updateAllWidgetsAsync(applicationContext)
+                }
+                if (manualQueued) {
+                    manualQueued = false
+                    refreshArrival(true)
                 }
             }
         }
@@ -916,6 +1026,7 @@ class MainActivity : StyledActivity() {
 
     private fun renderLoading() {
         val s = heroSetting ?: return
+        farMode = false
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(s.routeTypeCd)
@@ -924,7 +1035,7 @@ class MainActivity : StyledActivity() {
             heroBadge.text = cat
         } else heroBadge.visibility = View.GONE
         heroDirection.text = if (s.directionLabel.isNotEmpty()) "  ${s.directionLabel}" else ""
-        heroBig.text = "…"
+        resetHeroBig("…")
         heroUnit.text = ""
         heroUrgency.visibility = View.GONE
         heroSeat.visibility = View.GONE
@@ -941,8 +1052,10 @@ class MainActivity : StyledActivity() {
 
     private fun updateAsOf() {
         if (heroSetting == null || !::heroAsOf.isInitialized) return
+        // 반경 밖 안내 중에는 renderFar 가 쓴 "위치 기준 · HH:mm" 을 그대로 둔다 ("0초 후 갱신"으로 덮지 않는다)
+        if (farMode) return
         heroAsOf.text = when {
-            loadingId != null -> "경기버스정보 · 불러오는 중…"
+            loadingSeq != 0L -> "경기버스정보 · 불러오는 중…"
             asOfText.isEmpty() -> "경기버스정보 실시간"
             else -> {
                 val sec = Math.ceil((nextRefreshAt - System.currentTimeMillis()) / 1000.0).toInt().coerceAtLeast(0)
@@ -954,18 +1067,19 @@ class MainActivity : StyledActivity() {
     private fun handleOneOffs(s: BusSetting, a: Arrival?) {
         if (a == null) return
         val nowMs = System.currentTimeMillis()
-        val active = prefs.oneOffs().filter { OneOffLogic.isActive(it, nowMs) }
-        val hit = active.filter { it.settingId == s.id }
+        val hit = prefs.oneOffs()
+            .filter { it.settingId == s.id && OneOffLogic.isActive(it, nowMs) }
             .filter { OneOffLogic.shouldFire(it, a.predictTime1, nowMs) }
             .minByOrNull { it.thresholdMin } ?: return
         Notify.alert(this, prefs, s, a, hit.thresholdMin, oneOff = true)
-        prefs.putOneOffs(active.filter { it.id != hit.id })
+        prefs.updateOneOffs { list -> list.filter { it.id != hit.id } }
         stopsPanel.refresh(force = true)
     }
 
     private fun renderArrival() {
         val s = heroSetting ?: return
         val a = arrival
+        farMode = false
         val routeType = a?.routeTypeCd?.ifEmpty { null } ?: s.routeTypeCd
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
@@ -978,7 +1092,7 @@ class MainActivity : StyledActivity() {
         updateAsOf()
 
         if (a == null) {
-            heroBig.text = "—"
+            resetHeroBig("—")
             heroUnit.text = ""
             heroUrgency.visibility = View.GONE
             heroSeat.visibility = View.GONE
@@ -988,8 +1102,30 @@ class MainActivity : StyledActivity() {
             nextWrap.visibility = View.GONE
             return
         }
+
+        // flag(PASS/STOP/WAIT) 또는 빈 도착 예정값 → "정보 없음 + 지금 도착 예정" 모순 대신 상태 문구
+        val status = EtaLogic.statusFor(a.flag, a.runBusFlag, a.predictTime1)
+        if (!status.isRun) {
+            heroBig.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 27f)
+            heroBig.text = status.headline
+            heroUnit.text = ""
+            heroUrgency.visibility = View.VISIBLE
+            heroUrgency.text = status.badge
+            heroUrgency.background = rounded(pal.heroGlass, 999f)
+            heroUrgency.setTextColor(pal.heroText)
+            heroSeat.visibility = View.GONE
+            heroSeatHint.visibility = View.GONE
+            heroSub.text = status.hint
+            heroMeta.text = listOfNotNull(
+                if (a.endBus1) "막차" else null,
+                if (a.firstTime.isNotEmpty() && a.lastTime.isNotEmpty()) "첫차 ${a.firstTime} · 막차 ${a.lastTime}" else null
+            ).joinToString(" · ")
+            nextWrap.visibility = View.GONE
+            return
+        }
+
         val t = a.predictTime1
-        heroBig.text = EtaLogic.bigText(t)
+        resetHeroBig(EtaLogic.bigText(t))
         heroUnit.text = EtaLogic.unitText(t)
 
         val u = EtaLogic.urgency(t)
@@ -1027,11 +1163,11 @@ class MainActivity : StyledActivity() {
         }
 
         val nowCal = Calendar.getInstance()
-        val etaClock = EtaLogic.etaClock(nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE), t)
+        val nowMin = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
         heroSub.text = listOfNotNull(
             EtaLogic.stopsLabel(a.locationNo1),
             a.stationNm1.ifEmpty { null },
-            if (t > 0) "예상 도착 $etaClock" else "지금 도착 예정"
+            EtaLogic.etaClockText(t, nowMin)
         ).joinToString(" · ").ifEmpty { "위치 정보 없음" }
         heroMeta.text = listOfNotNull(
             if (a.endBus1) "막차" else null,
@@ -1066,11 +1202,13 @@ class MainActivity : StyledActivity() {
         if (!::banner.isInitialized) return
         val s = heroSetting
         val t = arrival?.predictTime1 ?: -1
-        val radius = prefs.autoDisableRadiusM
-        val far = s != null && radius > 0 && (distTo(s) ?: 0.0) > radius
+        val far = s != null && farDistance(s) != null
         val hit = if (prefs.enabled && t >= 0 && s != null && !far) EtaLogic.nextThresholdHit(s.alertMins, t) else null
         if (hit != null) {
             banner.text = "⏰ ${hit}분 전이에요 — 나갈 준비하세요"
+            banner.visibility = View.VISIBLE
+        } else if (farHint.isNotEmpty()) {
+            banner.text = farHint
             banner.visibility = View.VISIBLE
         } else if (prefs.enabled && prefs.skipHolidays && Holidays.isHoliday(ScheduleLogic.dateKey(Calendar.getInstance()))) {
             banner.text = "🎉 오늘은 공휴일이라 알림을 쉬어요"
@@ -1082,6 +1220,7 @@ class MainActivity : StyledActivity() {
 
     /** 정류장 반경 밖에 있을 때: 도착 정보 대신 위치 안내 */
     private fun renderFar(s: BusSetting, dist: Double, radius: Int) {
+        farMode = true
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(s.routeTypeCd)
@@ -1090,7 +1229,7 @@ class MainActivity : StyledActivity() {
             heroBadge.text = cat
         } else heroBadge.visibility = View.GONE
         heroDirection.text = if (s.directionLabel.isNotEmpty()) "  ${s.directionLabel}" else ""
-        heroBig.text = "—"
+        resetHeroBig("—")
         heroUnit.text = ""
         heroUrgency.visibility = View.GONE
         heroSeat.visibility = View.GONE
@@ -1107,6 +1246,7 @@ class MainActivity : StyledActivity() {
         private const val REQ_PERM = 1
         private const val REQ_BG_LOC = 2
         private const val KEY_TAB = "buseta_tab"
+        private const val LOC_CAPTURE_INTERVAL_MS = 60 * 1000L
         const val TAB_MONITOR = 0
         const val TAB_STOPS = 1
         const val TAB_SETTINGS = 2

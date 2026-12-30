@@ -28,12 +28,23 @@ class ScheduleLogicTest {
 
     @Test
     fun overnightWindowWrapsMidnight() {
-        // 23:00 ~ 01:00, 월요일
-        assertTrue(ScheduleLogic.isInWindow("2", 23 * 60, 60, Calendar.MONDAY, 23 * 60 + 30))
-        assertTrue(ScheduleLogic.isInWindow("2", 23 * 60, 60, Calendar.MONDAY, 0))
-        assertTrue(ScheduleLogic.isInWindow("2", 23 * 60, 60, Calendar.MONDAY, 59))
-        assertFalse(ScheduleLogic.isInWindow("2", 23 * 60, 60, Calendar.MONDAY, 60))
-        assertFalse(ScheduleLogic.isInWindow("2", 23 * 60, 60, Calendar.MONDAY, 22 * 60 + 59))
+        // 화요일 23:00 ~ 수요일 01:00
+        val tue = Calendar.TUESDAY
+        val wed = Calendar.WEDNESDAY
+        assertTrue(ScheduleLogic.isInWindow("3", 23 * 60, 60, tue, 23 * 60 + 30))
+        // 자정 이후 구간은 전날(화요일) 요일 기준으로 판정한다
+        assertTrue(ScheduleLogic.isInWindow("3", 23 * 60, 60, wed, 30))
+        assertTrue(ScheduleLogic.isInWindow("3", 23 * 60, 60, wed, 0))
+        assertTrue(ScheduleLogic.isInWindow("3", 23 * 60, 60, wed, 59))
+        // 화요일 자정 직후(00:30)는 창 밖
+        assertFalse(ScheduleLogic.isInWindow("3", 23 * 60, 60, tue, 30))
+        // 수요일 01:30 / 01:00 은 창 밖 (끝은 미포함)
+        assertFalse(ScheduleLogic.isInWindow("3", 23 * 60, 60, wed, 60))
+        assertFalse(ScheduleLogic.isInWindow("3", 23 * 60, 60, wed, 90))
+        assertFalse(ScheduleLogic.isInWindow("3", 23 * 60, 60, Calendar.MONDAY, 23 * 60 + 30))
+        // 일요일 23:00 ~ 월요일 01:00
+        assertTrue(ScheduleLogic.isInWindow("1", 23 * 60, 60, Calendar.MONDAY, 30))
+        assertFalse(ScheduleLogic.isInWindow("2", 23 * 60, 60, Calendar.SUNDAY, 30))
     }
 
     @Test

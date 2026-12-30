@@ -44,6 +44,7 @@ data class Arrival(
     val firstTime: String,
     val lastTime: String,
     val flag: String,
+    val runBusFlag: String = "",
     val routeTypeCd: String = ""
 )
 

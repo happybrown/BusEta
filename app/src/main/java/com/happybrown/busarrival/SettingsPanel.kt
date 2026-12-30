@@ -341,6 +341,8 @@ class SettingsPanel(
         showStatus("✓ 설정 ${merged.size}개로 가져왔어요")
         host.onGlobalSettingsChanged()
         host.onSettingsChanged()
+        // 가져온 설정을 위젯에도 바로 반영한다 (W5)
+        WidgetUpdater.notifySettingsChanged(host.applicationContext)
     }
 
     fun showStatus(msg: String) {

@@ -12,8 +12,11 @@ import java.util.Locale
 /** 지금 위치와 거리 계산. 권한이 없거나 위치를 모르면 null 을 돌려준다. */
 object Loc {
 
-    /** 마지막으로 확인한 위치(위도, 경도). 1시간 넘은 값은 쓰지 않는다. */
-    fun last(ctx: Context, p: Prefs): Pair<Double, Double>? {
+    /** 자동 반경 판정에 쓰는 위치의 최대 나이 (5분). 더 오래된 위치는 '오래됨'으로 보고 반경 판정을 건너뛴다. */
+    const val FRESH_MS = 5 * 60 * 1000L
+
+    /** 마지막으로 확인한 위치(위도, 경도). maxAgeMs 보다 오래된 값은 쓰지 않는다. */
+    fun last(ctx: Context, p: Prefs, maxAgeMs: Long = 60 * 60 * 1000L): Pair<Double, Double>? {
         var best: Pair<Double, Double>? = null
         var bestTime = 0L
         try {
@@ -35,9 +38,9 @@ object Loc {
             // 위치 서비스가 없으면 아래 저장 값으로 넘어간다
         }
         val now = System.currentTimeMillis()
-        if (best != null && now - bestTime <= 60 * 60 * 1000L) return best
+        if (best != null && now - bestTime <= maxAgeMs) return best
         val savedAt = p.lastLocTime
-        if (savedAt > 0 && now - savedAt <= 60 * 60 * 1000L) return p.lastLat to p.lastLng
+        if (savedAt > 0 && now - savedAt <= maxAgeMs) return p.lastLat to p.lastLng
         return null
     }
 
@@ -51,12 +54,25 @@ object Loc {
         return 2 * r * Math.asin(Math.sqrt(a))
     }
 
-    /** 정류장 이름으로 좌표 찾기: 안드로이드 지오코더 → OpenStreetMap Nominatim */
-    fun geocode(ctx: Context, name: String): Pair<Double, Double>? {
+    /**
+     * 정류장 이름으로 좌표 찾기: 안드로이드 지오코더 → OpenStreetMap Nominatim.
+     * near(현재 위치)를 주면 그 주변(약 ±20km)을 먼저 찾아 동명이인 정류장이 다른 도시로 잡히는 것을 줄인다.
+     */
+    fun geocode(ctx: Context, name: String, near: Pair<Double, Double>? = null): Pair<Double, Double>? {
+        val delta = 0.2
         try {
             if (Geocoder.isPresent()) {
+                val gc = Geocoder(ctx, Locale.KOREA)
                 @Suppress("DEPRECATION")
-                val res = Geocoder(ctx, Locale.KOREA).getFromLocationName(name, 1)
+                val res = if (near != null) {
+                    gc.getFromLocationName(
+                        name, 3,
+                        near.first - delta, near.second - delta,
+                        near.first + delta, near.second + delta
+                    )
+                } else {
+                    gc.getFromLocationName(name, 1)
+                }
                 if (res != null && res.isNotEmpty()) {
                     return res[0].latitude to res[0].longitude
                 }
@@ -64,9 +80,25 @@ object Loc {
         } catch (e: Exception) {
             // 지오코더를 못 쓰면 아래로
         }
+        if (near != null) {
+            val bounded = nominatim(name, near)
+            if (bounded != null) return bounded
+        }
+        return nominatim(name, null)
+    }
+
+    private fun nominatim(name: String, near: Pair<Double, Double>?): Pair<Double, Double>? {
         try {
             val q = URLEncoder.encode(name, "UTF-8")
-            val url = URL("https://nominatim.openstreetmap.org/search?q=$q&format=json&limit=1&countrycodes=kr")
+            val box = near?.let {
+                // Nominatim viewbox: left(lon_min),top(lat_max),right(lon_max),bottom(lat_min)
+                val d = 0.2
+                String.format(
+                    Locale.US, "&viewbox=%.5f,%.5f,%.5f,%.5f&bounded=1",
+                    it.second - d, it.first + d, it.second + d, it.first - d
+                )
+            } ?: ""
+            val url = URL("https://nominatim.openstreetmap.org/search?q=$q&format=json&limit=1&countrycodes=kr$box")
             val conn = url.openConnection() as HttpURLConnection
             conn.setRequestProperty("User-Agent", "BusEta/1.0 (personal bus alert app)")
             conn.connectTimeout = 8000
