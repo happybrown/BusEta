@@ -1,6 +1,7 @@
 package com.happybrown.busarrival
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -87,5 +88,87 @@ class EtaLogicTest {
         assertEquals("마을", RouteTypes.label("30"))
         assertNull(RouteTypes.category(""))
         assertNull(RouteTypes.category("99"))
+    }
+
+    // ── flag / runBusFlag / 빈 predictTime1 매핑 (P0-3) ──
+
+    @Test
+    fun statusPassMapsToJustPassed() {
+        val st = EtaLogic.statusFor("PASS", "1", -1)
+        assertEquals(BusStatusKind.PASS, st.kind)
+        assertEquals("방금 지나감", st.badge)
+        assertEquals("방금 지나갔어요", st.headline)
+        assertEquals("다음 차 정보를 기다리는 중이에요", st.hint)
+        assertEquals(false, st.isRun)
+    }
+
+    @Test
+    fun statusStopAndWaitMapCleanly() {
+        val stop = EtaLogic.statusFor("STOP", "1", -1)
+        assertEquals(BusStatusKind.STOP, stop.kind)
+        assertEquals("출발 대기", stop.headline)
+        assertEquals("출발 대기", stop.badge)
+
+        val wait = EtaLogic.statusFor("WAIT", "1", -1)
+        assertEquals(BusStatusKind.WAIT, wait.kind)
+        assertEquals("준비 중", wait.badge)
+        assertEquals("운행 정보 준비 중이에요", wait.hint)
+
+        // flag 가 비어 있고 운행하지 않는 상태(0/N)면 준비 중으로 본다
+        assertEquals(BusStatusKind.WAIT, EtaLogic.statusFor("", "0", -1).kind)
+        assertEquals(BusStatusKind.WAIT, EtaLogic.statusFor("", "N", -1).kind)
+    }
+
+    @Test
+    fun statusRunWithMissingEtaIsPendingRefresh() {
+        val pending = EtaLogic.statusFor("RUN", "1", -1)
+        assertEquals(BusStatusKind.PENDING, pending.kind)
+        assertEquals("잠시 후 갱신", pending.headline)
+        assertNull(EtaLogic.etaClockText(-1, 8 * 60))
+        // 어떤 상태 문구에도 "지금 도착 예정" 모순이 섞이지 않는다
+        for (flag in listOf("PASS", "STOP", "WAIT", "RUN", "", "??")) {
+            val st = EtaLogic.statusFor(flag, "1", -1)
+            assertFalse(st.headline.contains("지금 도착 예정"))
+            assertFalse(st.hint.contains("지금 도착 예정"))
+        }
+    }
+
+    @Test
+    fun statusRunWithValidEtaIsRun() {
+        val run = EtaLogic.statusFor("RUN", "1", 7)
+        assertEquals(BusStatusKind.RUN, run.kind)
+        assertEquals(true, run.isRun)
+        val zero = EtaLogic.statusFor("RUN", "1", 0)
+        assertEquals(BusStatusKind.RUN, zero.kind)
+        // flag 가 PASS 여도 예측값 이 있으면 PASS 로 둔다 (서버가 PASS + 빈 값을 준다)
+        assertEquals(BusStatusKind.PASS, EtaLogic.statusFor("PASS", "1", 3).kind)
+        // 알 수 없는 flag 라도 예측값이 있으면 도착 시간 표시
+        assertEquals(BusStatusKind.RUN, EtaLogic.statusFor("ETC", "1", 4).kind)
+    }
+
+    @Test
+    fun statusKeyRoundTrip() {
+        for (flag in listOf("PASS", "STOP", "WAIT")) {
+            val st = EtaLogic.statusFor(flag, "", -1)
+            assertEquals(st.kind, EtaLogic.statusForKey(EtaLogic.statusKey(st)).kind)
+        }
+        assertEquals(BusStatusKind.PENDING, EtaLogic.statusForKey("PENDING").kind)
+        assertEquals(BusStatusKind.RUN, EtaLogic.statusForKey("").kind)
+    }
+
+    @Test
+    fun etaClockTextNeverSaysArrivingNowWhenMissing() {
+        assertNull(EtaLogic.etaClockText(-1, 8 * 60))
+        assertEquals("지금 도착 예정", EtaLogic.etaClockText(0, 8 * 60))
+        assertEquals("예상 도착 08:03", EtaLogic.etaClockText(3, 8 * 60))
+    }
+
+    @Test
+    fun ageLabelFormatsElapsed() {
+        val now = 1_000_000_000L
+        assertEquals("", EtaLogic.ageLabel(0L, now))
+        assertEquals("방금", EtaLogic.ageLabel(now - 30_000L, now))
+        assertEquals("3분 전", EtaLogic.ageLabel(now - 3 * 60_000L, now))
+        assertEquals("2시간 전", EtaLogic.ageLabel(now - 125 * 60_000L, now))
     }
 }

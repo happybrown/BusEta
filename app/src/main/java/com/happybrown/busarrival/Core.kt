@@ -69,6 +69,72 @@ object EtaLogic {
     fun seatLabel(remainSeat: Int): String? = if (remainSeat >= 0) "빈자리 ${remainSeat}석" else null
 
     fun stopsLabel(locationNo: Int): String? = if (locationNo > 0) "${locationNo}정류장 전" else null
+
+    /** 예상 도착 시각 문구. 도착 예정값이 없으면(음수) null — "지금 도착 예정" 모순을 막는다. */
+    fun etaClockText(predictTime1: Int, nowMinuteOfDay: Int): String? = when {
+        predictTime1 < 0 -> null
+        predictTime1 > 0 -> "예상 도착 ${etaClock(nowMinuteOfDay, predictTime1)}"
+        else -> "지금 도착 예정"
+    }
+
+    /** 마지막 성공 시각으로부터 얼마나 지났는지: "방금" / "3분 전" / "2시간 전" */
+    fun ageLabel(sinceMs: Long, nowMs: Long): String {
+        if (sinceMs <= 0L) return ""
+        val min = ((nowMs - sinceMs).coerceAtLeast(0L) / 60000L).toInt()
+        return when {
+            min < 1 -> "방금"
+            min < 60 -> "${min}분 전"
+            else -> "${min / 60}시간 전"
+        }
+    }
+
+    // ── 경기버스정보 flag / runBusFlag / 빈 predictTime1 해석 ──
+
+    val STATUS_PASS = BusStatus(BusStatusKind.PASS, "방금 지나감", "방금 지나갔어요", "다음 차 정보를 기다리는 중이에요")
+    val STATUS_STOP = BusStatus(BusStatusKind.STOP, "출발 대기", "출발 대기", "정류장에서 출발을 기다리고 있어요")
+    val STATUS_WAIT = BusStatus(BusStatusKind.WAIT, "준비 중", "준비 중", "운행 정보 준비 중이에요")
+    val STATUS_PENDING = BusStatus(BusStatusKind.PENDING, "잠시 후 갱신", "잠시 후 갱신", "실시간 도착 정보를 기다리고 있어요")
+    private val STATUS_RUN = BusStatus(BusStatusKind.RUN, "", "", "")
+
+    /**
+     * GBIS는 노선을 목록에 넣으면서 도착 예정값을 빈 값으로 내려주고 flag 로 상태를 알려 준다.
+     * PASS → 방금 지나감, STOP → 출발 대기, WAIT → 준비 중, RUN/기타 + 예측 없음 → 잠시 후 갱신.
+     */
+    fun statusFor(flag: String, runBusFlag: String = "", predictTime1: Int = -1): BusStatus {
+        val f = flag.trim().uppercase(Locale.ROOT)
+        when (f) {
+            "PASS" -> return STATUS_PASS
+            "STOP" -> return STATUS_STOP
+            "WAIT" -> return STATUS_WAIT
+        }
+        if (predictTime1 >= 0) return STATUS_RUN
+        val r = runBusFlag.trim().uppercase(Locale.ROOT)
+        if (f.isEmpty() && (r == "0" || r == "N" || r == "FALSE")) return STATUS_WAIT
+        return STATUS_PENDING
+    }
+
+    /** 스냅샷에 저장한 상태 키(RUN/PASS/STOP/WAIT/PENDING)를 다시 상태로 */
+    fun statusForKey(key: String): BusStatus = when (key.trim().uppercase(Locale.ROOT)) {
+        "PASS" -> STATUS_PASS
+        "STOP" -> STATUS_STOP
+        "WAIT" -> STATUS_WAIT
+        "PENDING" -> STATUS_PENDING
+        else -> STATUS_RUN
+    }
+
+    fun statusKey(s: BusStatus): String = s.kind.name
+}
+
+/** 도착 정보의 상태 종류. RUN 일 때만 도착 예정값(etaMin)이 유효하다. */
+enum class BusStatusKind { RUN, PASS, STOP, WAIT, PENDING }
+
+data class BusStatus(
+    val kind: BusStatusKind,
+    val badge: String,
+    val headline: String,
+    val hint: String
+) {
+    val isRun: Boolean get() = kind == BusStatusKind.RUN
 }
 
 // ───────────────────────────── 빈좌석 긴급도 ─────────────────────────────
@@ -162,12 +228,16 @@ object ScheduleLogic {
      * 시작과 끝이 같으면 빈 시간대로 본다.
      */
     fun isInWindow(daysCsv: String, startMin: Int, endMin: Int, dayOfWeek: Int, minuteOfDay: Int): Boolean {
-        if (dayOfWeek !in daySet(daysCsv)) return false
         if (startMin == endMin) return false
+        val days = daySet(daysCsv)
         return if (startMin < endMin) {
-            minuteOfDay in startMin until endMin
+            dayOfWeek in days && minuteOfDay in startMin until endMin
         } else {
-            minuteOfDay >= startMin || minuteOfDay < endMin
+            // 자정을 넘기는 시간대: 시작 구간은 오늘 요일, 끝 구간(자정 이후)은 전날 요일 기준
+            val startDayOk = dayOfWeek in days && minuteOfDay >= startMin
+            val prevDay = if (dayOfWeek == Calendar.SUNDAY) Calendar.SATURDAY else dayOfWeek - 1
+            val endDayOk = prevDay in days && minuteOfDay < endMin
+            startDayOk || endDayOk
         }
     }
 
@@ -309,6 +379,14 @@ object OneOffLogic {
 
 // ───────────────────────────── 홈 화면 위젯 스냅샷 ─────────────────────────────
 
+/**
+ * 위젯이 마지막으로 받은 도착 정보.
+ * - etaMin/remainSeat1/... : 이번 응답이 RUN 일 때의 현재 값
+ * - status : RUN/PASS/STOP/WAIT/PENDING (EtaLogic.statusFor 결과)
+ * - updatedAt : 마지막으로 응답을 정상 수신한 시각 (실패 시도 시각으로 덮지 않는다)
+ * - lastAttemptAt : 마지막으로 요청을 시도한 시각
+ * - lastGood* : 마지막으로 실제 도착 예정값이 유효했던 값과 시각 (통신 실패·PASS 에도 유지)
+ */
 data class WidgetSnapshot(
     val settingId: String = "",
     val routeNm: String = "",
@@ -320,8 +398,17 @@ data class WidgetSnapshot(
     val stationNm1: String = "",
     val remainSeat1: Int = -1,
     val nextMin2: Int = -1,
+    val status: String = "",
     val updatedAt: Long = 0L,
-    val error: String = ""
+    val lastAttemptAt: Long = 0L,
+    val error: String = "",
+    val refreshing: Boolean = false,
+    val lastGoodEtaMin: Int = -1,
+    val lastGoodRemainSeat1: Int = -1,
+    val lastGoodLocationNo1: Int = 0,
+    val lastGoodStationNm1: String = "",
+    val lastGoodNextMin2: Int = -1,
+    val lastGoodAt: Long = 0L
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("settingId", settingId)
@@ -334,8 +421,17 @@ data class WidgetSnapshot(
         put("stationNm1", stationNm1)
         put("remainSeat1", remainSeat1)
         put("nextMin2", nextMin2)
+        put("status", status)
         put("updatedAt", updatedAt)
+        put("lastAttemptAt", lastAttemptAt)
         put("error", error)
+        put("refreshing", refreshing)
+        put("lastGoodEtaMin", lastGoodEtaMin)
+        put("lastGoodRemainSeat1", lastGoodRemainSeat1)
+        put("lastGoodLocationNo1", lastGoodLocationNo1)
+        put("lastGoodStationNm1", lastGoodStationNm1)
+        put("lastGoodNextMin2", lastGoodNextMin2)
+        put("lastGoodAt", lastGoodAt)
     }
 
     companion object {
@@ -352,27 +448,128 @@ data class WidgetSnapshot(
                 stationNm1 = o.optString("stationNm1"),
                 remainSeat1 = o.optInt("remainSeat1", -1),
                 nextMin2 = o.optInt("nextMin2", -1),
+                status = o.optString("status"),
                 updatedAt = o.optLong("updatedAt", 0L),
-                error = o.optString("error")
+                lastAttemptAt = o.optLong("lastAttemptAt", 0L),
+                error = o.optString("error"),
+                refreshing = o.optBoolean("refreshing", false),
+                lastGoodEtaMin = o.optInt("lastGoodEtaMin", -1),
+                lastGoodRemainSeat1 = o.optInt("lastGoodRemainSeat1", -1),
+                lastGoodLocationNo1 = o.optInt("lastGoodLocationNo1", 0),
+                lastGoodStationNm1 = o.optString("lastGoodStationNm1"),
+                lastGoodNextMin2 = o.optInt("lastGoodNextMin2", -1),
+                lastGoodAt = o.optLong("lastGoodAt", 0L)
             )
         }
 
+        /** 이전 스냅샷 없이 한 번 받은 결과로 만든다 (테스트·단발 호출용) */
         fun fromArrival(s: BusSetting, a: Arrival?, now: Long, error: String = ""): WidgetSnapshot =
+            fromFetch(null, s, a, now, error)
+
+        /**
+         * 도착 정보 갱신 결과를 이전 스냅샷에 이어 붙인다.
+         * - RUN 이고 예측값이 있으면 현재 값과 lastGood 을 갱신하고 updatedAt=now
+         * - PASS/STOP/WAIT/PENDING 이면 현재 etaMin 은 -1 이지만 lastGood 과 updatedAt=now(정상 응답)은 유지
+         * - a == null (통신 실패·목록에 없음) 이면 lastGood 과 updatedAt(마지막 성공 시각)을 그대로 둔다
+         */
+        fun fromFetch(prev: WidgetSnapshot?, s: BusSetting, a: Arrival?, now: Long, error: String = ""): WidgetSnapshot {
+            val same = prev != null && prev.settingId == s.id
             if (a == null) {
-                WidgetSnapshot(
+                return WidgetSnapshot(
                     settingId = s.id, routeNm = s.routeNm, routeTypeCd = s.routeTypeCd,
                     stationName = s.stationName, directionLabel = s.directionLabel,
-                    etaMin = -1, updatedAt = now, error = error.ifEmpty { "지금은 도착 정보가 없어요" }
-                )
-            } else {
-                WidgetSnapshot(
-                    settingId = s.id, routeNm = s.routeNm,
-                    routeTypeCd = a.routeTypeCd.ifEmpty { s.routeTypeCd },
-                    stationName = s.stationName, directionLabel = s.directionLabel,
-                    etaMin = a.predictTime1, locationNo1 = a.locationNo1, stationNm1 = a.stationNm1,
-                    remainSeat1 = a.remainSeat1, nextMin2 = a.predictTime2, updatedAt = now, error = ""
+                    etaMin = -1,
+                    status = if (same) prev!!.status else "",
+                    updatedAt = if (same) prev!!.updatedAt else 0L,
+                    lastAttemptAt = now,
+                    error = error.ifEmpty { "지금은 이 노선 도착 정보가 없어요" },
+                    refreshing = false,
+                    lastGoodEtaMin = if (same) prev!!.lastGoodEtaMin else -1,
+                    lastGoodRemainSeat1 = if (same) prev!!.lastGoodRemainSeat1 else -1,
+                    lastGoodLocationNo1 = if (same) prev!!.lastGoodLocationNo1 else 0,
+                    lastGoodStationNm1 = if (same) prev!!.lastGoodStationNm1 else "",
+                    lastGoodNextMin2 = if (same) prev!!.lastGoodNextMin2 else -1,
+                    lastGoodAt = if (same) prev!!.lastGoodAt else 0L
                 )
             }
+            val st = EtaLogic.statusFor(a.flag, a.runBusFlag, a.predictTime1)
+            val routeType = a.routeTypeCd.ifEmpty { s.routeTypeCd }
+            if (st.isRun) {
+                return WidgetSnapshot(
+                    settingId = s.id, routeNm = s.routeNm, routeTypeCd = routeType,
+                    stationName = s.stationName, directionLabel = s.directionLabel,
+                    etaMin = a.predictTime1, locationNo1 = a.locationNo1, stationNm1 = a.stationNm1,
+                    remainSeat1 = a.remainSeat1, nextMin2 = a.predictTime2,
+                    status = EtaLogic.statusKey(st),
+                    updatedAt = now, lastAttemptAt = now, error = "", refreshing = false,
+                    lastGoodEtaMin = a.predictTime1, lastGoodRemainSeat1 = a.remainSeat1,
+                    lastGoodLocationNo1 = a.locationNo1, lastGoodStationNm1 = a.stationNm1,
+                    lastGoodNextMin2 = a.predictTime2, lastGoodAt = now
+                )
+            }
+            return WidgetSnapshot(
+                settingId = s.id, routeNm = s.routeNm, routeTypeCd = routeType,
+                stationName = s.stationName, directionLabel = s.directionLabel,
+                etaMin = -1, remainSeat1 = a.remainSeat1,
+                status = EtaLogic.statusKey(st),
+                updatedAt = now, lastAttemptAt = now, error = "", refreshing = false,
+                lastGoodEtaMin = if (same) prev!!.lastGoodEtaMin else -1,
+                lastGoodRemainSeat1 = if (same) prev!!.lastGoodRemainSeat1 else -1,
+                lastGoodLocationNo1 = if (same) prev!!.lastGoodLocationNo1 else 0,
+                lastGoodStationNm1 = if (same) prev!!.lastGoodStationNm1 else "",
+                lastGoodNextMin2 = if (same) prev!!.lastGoodNextMin2 else -1,
+                lastGoodAt = if (same) prev!!.lastGoodAt else 0L
+            )
+        }
+
+        /** 탭 즉시 표시할 '갱신 중' 상태. 이전 값은 그대로 두고 refreshing 만 켠다. */
+        fun startRefreshing(prev: WidgetSnapshot?, now: Long): WidgetSnapshot? =
+            prev?.copy(refreshing = true, lastAttemptAt = now)
+
+        /** 통신 실패·반경 밖 등 오류를 기록하되 마지막 정상값과 성공 시각은 유지한다 */
+        fun fromError(prev: WidgetSnapshot?, s: BusSetting, now: Long, error: String): WidgetSnapshot =
+            fromFetch(prev, s, null, now, error)
+    }
+}
+
+// ───────────────────────────── 요청 순번(최신 응답만 반영) ─────────────────────────────
+
+/** 새로고침 요청마다 번호를 매겨 가장 최근 요청의 응답만 화면에 반영한다 */
+class RequestGuard {
+    private var seq: Long = 0L
+
+    fun next(): Long {
+        seq += 1
+        return seq
+    }
+
+    /** 진행 중인 요청을 무효화한다 (정류장 변경 등) */
+    fun invalidate() {
+        seq += 1
+    }
+
+    fun isLatest(token: Long): Boolean = token == seq
+}
+
+// ───────────────────────────── 위젯 정류장 선택 ─────────────────────────────
+
+object WidgetPick {
+    /**
+     * 위젯이 가리킬 정류장: 고정(★) → 앱에서 마지막으로 보던 정류장 → 현재 위치에서 가장 가까운 곳 → 첫 켜진 설정.
+     */
+    fun pick(settings: List<BusSetting>, lastHeroId: String?, loc: Pair<Double, Double>?): BusSetting? {
+        val pool = settings.filter { it.enabled }.ifEmpty { settings }
+        if (pool.isEmpty()) return null
+        pool.firstOrNull { it.pinned }?.let { return it }
+        if (!lastHeroId.isNullOrEmpty()) {
+            pool.firstOrNull { it.id == lastHeroId }?.let { return it }
+        }
+        if (loc != null) {
+            val nearest = pool.filter { it.stationLat != 0.0 && it.stationLng != 0.0 }
+                .minByOrNull { Loc.distanceMeters(loc.first, loc.second, it.stationLat, it.stationLng) }
+            if (nearest != null) return nearest
+        }
+        return pool.first()
     }
 }
 
@@ -532,6 +729,7 @@ object GbisParser {
                     firstTime = str(o, "firstTime"),
                     lastTime = str(o, "lastTime"),
                     flag = str(o, "flag"),
+                    runBusFlag = str(o, "runBusFlag"),
                     routeTypeCd = str(o, "routeTypeCd")
                 )
             )

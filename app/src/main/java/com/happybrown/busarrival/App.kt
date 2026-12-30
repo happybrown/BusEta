@@ -109,6 +109,11 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastLocTime", 0L)
         set(v) { sp.edit().putLong("lastLocTime", v).apply() }
 
+    /** 앱에서 마지막으로 도착판에 보여 준(선택한) 설정 id. 위젯이 같은 정류장을 유지하는 데 쓴다. */
+    var lastHeroSettingId: String
+        get() = sp.getString("lastHeroSettingId", "") ?: ""
+        set(v) { sp.edit().putString("lastHeroSettingId", v).apply() }
+
     fun globalSettings(): GlobalSettings = GlobalSettings(
         themeMode = themeMode,
         refreshSec = refreshSec,
@@ -128,36 +133,59 @@ class Prefs(context: Context) {
         skipHolidays = g.skipHolidays
     }
 
+    private fun parseSettings(raw: String): MutableList<BusSetting>? {
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<BusSetting>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                try { out.add(BusSetting.fromJson(o)) } catch (e: Exception) { /* 망가진 항목은 건너뛴다 */ }
+            }
+            out
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** 여러 개 설정 목록 (JSON 배열). 예전 v0.4.0 에서 올라오면 그대로 이어 읽는다. */
     fun loadSettings(): MutableList<BusSetting> {
-        val raw = sp.getString("settings_v2", null)
-        if (raw != null) {
-            val out = ArrayList<BusSetting>()
-            try {
-                val arr = JSONArray(raw)
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    try { out.add(BusSetting.fromJson(o)) } catch (e: Exception) { /* 망가진 항목은 건너뛴다 */ }
+        synchronized(storeLock) {
+            val raw = sp.getString(KEY_SETTINGS, null)
+            if (raw != null) {
+                val parsed = parseSettings(raw)
+                if (parsed != null) return parsed
+                // JSON 이 망가졌으면 조용히 빈 목록으로 지우지 않고 직전 백업에서 복구한다
+                val bak = sp.getString(KEY_SETTINGS_BAK, null)
+                val restored = if (bak != null) parseSettings(bak) else null
+                if (restored != null) {
+                    sp.edit().putString(KEY_SETTINGS, bak).apply()
+                    return restored
                 }
-            } catch (e: Exception) {
-                // 망가진 목록은 빈 목록으로
+                return ArrayList()
+            }
+            // 예전 한 개 설정에서 옮겨 온다
+            val out = ArrayList<BusSetting>()
+            val legacy = legacySetting()
+            if (legacy != null) {
+                out.add(legacy)
+                saveSettings(out)
             }
             return out
         }
-        // 예전 한 개 설정에서 옮겨 온다
-        val out = ArrayList<BusSetting>()
-        val legacy = legacySetting()
-        if (legacy != null) {
-            out.add(legacy)
-            saveSettings(out)
-        }
-        return out
     }
 
     fun saveSettings(list: List<BusSetting>) {
-        val arr = JSONArray()
-        for (s in list) arr.put(s.toJson())
-        sp.edit().putString("settings_v2", arr.toString()).apply()
+        synchronized(storeLock) {
+            val arr = JSONArray()
+            for (s in list) arr.put(s.toJson())
+            val newRaw = arr.toString()
+            val old = sp.getString(KEY_SETTINGS, null)
+            val edit = sp.edit()
+            if (old != null && old != newRaw && parseSettings(old) != null) {
+                edit.putString(KEY_SETTINGS_BAK, old)
+            }
+            edit.putString(KEY_SETTINGS, newRaw).apply()
+        }
     }
 
     private fun legacySetting(): BusSetting? {
@@ -182,54 +210,96 @@ class Prefs(context: Context) {
         )
     }
 
+    // ── 오늘 상태: 설정마다 별도 키(state_<id>)에 저장해 UI 스레드와 AlertWorker 사이의 갱신 유실을 줄인다 ──
+    private fun stateKey(id: String): String = KEY_STATE_PREFIX + id
+
     /** 설정 하나의 오늘 상태: date·veh·alerted(보낸 기준)·skipDate(오늘만 건너뜀)·done(오늘 끔) */
     fun stateOf(id: String): JSONObject {
-        val all = try { JSONObject(sp.getString("setting_state", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
-        val o = all.optJSONObject(id)
-        return if (o == null) JSONObject() else JSONObject(o.toString())
+        synchronized(storeLock) {
+            val raw = sp.getString(stateKey(id), null)
+            if (raw != null) {
+                return try { JSONObject(raw) } catch (e: Exception) { JSONObject() }
+            }
+            // 이전 버전(setting_state JSON 하나)에서 옮겨 읽는다
+            val all = try { JSONObject(sp.getString("setting_state", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+            val o = all.optJSONObject(id)
+            return if (o == null) JSONObject() else JSONObject(o.toString())
+        }
     }
 
     fun putState(id: String, o: JSONObject) {
-        val all = try { JSONObject(sp.getString("setting_state", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
-        all.put(id, o)
-        sp.edit().putString("setting_state", all.toString()).apply()
+        synchronized(storeLock) {
+            sp.edit().putString(stateKey(id), o.toString()).apply()
+        }
+    }
+
+    fun removeState(id: String) {
+        synchronized(storeLock) {
+            sp.edit().remove(stateKey(id)).apply()
+        }
     }
 
     /** 지금 1회 알림 목록 */
     fun oneOffs(): List<OneOff> {
-        val raw = sp.getString("oneoff_v1", null) ?: return emptyList()
-        val out = ArrayList<OneOff>()
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                try { out.add(OneOff.fromJson(o)) } catch (e: Exception) { }
-            }
-        } catch (e: Exception) { }
-        return out
+        synchronized(storeLock) {
+            val raw = sp.getString("oneoff_v1", null) ?: return emptyList()
+            val out = ArrayList<OneOff>()
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    try { out.add(OneOff.fromJson(o)) } catch (e: Exception) { }
+                }
+            } catch (e: Exception) { }
+            return out
+        }
     }
 
     fun putOneOffs(list: List<OneOff>) {
-        val arr = JSONArray()
-        for (o in list) arr.put(o.toJson())
-        sp.edit().putString("oneoff_v1", arr.toString()).apply()
+        synchronized(storeLock) {
+            val arr = JSONArray()
+            for (o in list) arr.put(o.toJson())
+            sp.edit().putString("oneoff_v1", arr.toString()).apply()
+        }
+    }
+
+    /** 읽기-수정-쓰기를 잠금 안에서 한 번에 처리한다 */
+    fun updateOneOffs(transform: (List<OneOff>) -> List<OneOff>) {
+        synchronized(storeLock) {
+            putOneOffs(transform(oneOffs()))
+        }
     }
 
     fun addOneOff(o: OneOff) {
         val now = System.currentTimeMillis()
-        val kept = oneOffs().filter { OneOffLogic.isActive(it, now) }
-        putOneOffs(OneOffLogic.merge(kept, o))
+        synchronized(storeLock) {
+            val kept = oneOffs().filter { OneOffLogic.isActive(it, now) }
+            putOneOffs(OneOffLogic.merge(kept, o))
+        }
     }
 
     /** 위젯이 마지막으로 받은 도착 정보 */
     fun widgetSnapshot(): WidgetSnapshot? {
-        val raw = sp.getString("widget_v1", null) ?: return null
-        return try { WidgetSnapshot.fromJson(JSONObject(raw)) } catch (e: Exception) { null }
+        synchronized(storeLock) {
+            val raw = sp.getString("widget_v1", null) ?: return null
+            return try { WidgetSnapshot.fromJson(JSONObject(raw)) } catch (e: Exception) { null }
+        }
     }
 
     fun setWidgetSnapshot(s: WidgetSnapshot?) {
-        if (s == null) sp.edit().remove("widget_v1").apply()
-        else sp.edit().putString("widget_v1", s.toJson().toString()).apply()
+        synchronized(storeLock) {
+            if (s == null) sp.edit().remove("widget_v1").apply()
+            else sp.edit().putString("widget_v1", s.toJson().toString()).apply()
+        }
+    }
+
+    companion object {
+        // Prefs 인스턴스는 화면·워커·리시버에서 각각 만들어진다. 같은 프로세스 안에서 읽기-수정-쓰기를
+        // 한 곳에서 직렬화하려고 동반 객체의 잠금을 쓴다.
+        private val storeLock = Any()
+        private const val KEY_SETTINGS = "settings_v2"
+        private const val KEY_SETTINGS_BAK = "settings_v2_bak"
+        private const val KEY_STATE_PREFIX = "state_"
     }
 }
 
@@ -370,7 +440,7 @@ class AlertActionReceiver : BroadcastReceiver() {
                             val a = Gbis.arrivals(s.stationId).firstOrNull { it.routeId == s.routeId }
                             if (a != null) {
                                 Notify.alert(ctx, p, s, a)
-                                p.setWidgetSnapshot(WidgetSnapshot.fromArrival(s, a, System.currentTimeMillis()))
+                                p.setWidgetSnapshot(WidgetSnapshot.fromFetch(p.widgetSnapshot(), s, a, System.currentTimeMillis()))
                                 WidgetUpdater.updateAllWidgets(ctx)
                             }
                         }
@@ -396,7 +466,8 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
     override fun doWork(): Result {
         val p = Prefs(applicationContext)
         if (!p.enabled) {
-            WidgetUpdater.refreshIfPresent(applicationContext, p)
+            // 알림은 꺼져 있어도 위젯은 최신 정보로 갱신한다 (캐시 없음 → 위젯용으로 한 번 요청)
+            WidgetUpdater.updateFromWorker(applicationContext, p, emptyMap(), null)
             return Result.success()
         }
         val now = Calendar.getInstance()
@@ -406,7 +477,8 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         val dow = now.get(Calendar.DAY_OF_WEEK)
         val holidayRest = p.skipHolidays && Holidays.isHoliday(today)
         val settings = p.loadSettings()
-        val loc = if (p.locationOff) Loc.last(applicationContext, p) else null
+        // 자동 반경 판정에는 신선한(5분 이내) 위치만 쓴다. 오래된 위치 한 번으로 알림을 건너뛰지 않게 한다
+        val loc = if (p.locationOff) Loc.last(applicationContext, p, Loc.FRESH_MS) else null
         val cache = HashMap<String, List<Arrival>?>()
 
         var anyActive = false
@@ -415,6 +487,7 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         val allOneOffs = p.oneOffs()
         val activeOneOffs = allOneOffs.filter { OneOffLogic.isActive(it, nowMs) }.toMutableList()
         var oneOffDirty = activeOneOffs.size != allOneOffs.size
+        val firedOneOffIds = HashSet<String>()
 
         for (s in settings) {
             if (!s.enabled) continue
@@ -443,6 +516,7 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
                     if (hit != null) {
                         Notify.alert(applicationContext, p, s, arrival, hit.thresholdMin, oneOff = true)
                         activeOneOffs.remove(hit)
+                        firedOneOffIds.add(hit.id)
                         oneOffDirty = true
                     }
                 }
@@ -452,15 +526,11 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             if (!inWin || arrival == null) continue
             if (ScheduleLogic.isRestingToday(st, today)) continue
 
-            // 정류장에서 반경 밖으로 벗어났으면 그날은 이 설정의 알림을 끈다
+            // 정류장에서 반경 밖으로 벗어났으면 이번 주기만 건너뛴다.
+            // (예전처럼 그날 하루 알림을 영구 종료하지 않는다 — 오래된 위치 한 번으로 하루 알림이 죽을 수 있었다)
             if (p.locationOff && loc != null && s.stationLat != 0.0 && s.stationLng != 0.0) {
                 val dist = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
-                if (dist > p.radiusM) {
-                    val st2 = p.stateOf(s.id)
-                    ScheduleLogic.markDoneToday(st2, today)
-                    p.putState(s.id, st2)
-                    continue
-                }
+                if (dist > p.radiusM) continue
             }
 
             val outcome = AlertLogic.evaluate(
@@ -475,7 +545,11 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             if (arrival.predictTime1 in 1..near) fast = true
         }
 
-        if (oneOffDirty) p.putOneOffs(activeOneOffs)
+        if (oneOffDirty) {
+            p.updateOneOffs { list ->
+                list.filter { it.id !in firedOneOffIds && OneOffLogic.isActive(it, nowMs) }
+            }
+        }
         val pendingOneOff = activeOneOffs.isNotEmpty()
 
         // 시간대 안에 설정이 있거나 1회 알림이 남아 있으면 가까우면 1분 뒤, 아니면 3분 뒤에 다시 본다
@@ -489,8 +563,9 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             )
         }
 
-        // 홈 화면 위젯이 있으면 최신 도착 정보로 갱신
-        WidgetUpdater.refreshIfPresent(applicationContext, p)
+        // 홈 화면 위젯이 있으면 최신 도착 정보로 갱신한다.
+        // 이번 주기에 이미 받은 정류장 목록(cache)을 재사용해 같은 정류장을 두 번 요청하지 않는다.
+        WidgetUpdater.updateFromWorker(applicationContext, p, cache, loc)
         return Result.success()
     }
 

@@ -297,7 +297,8 @@ class EditActivity : StyledActivity() {
     private fun renderGeoLine() {
         geoLine.text = when {
             stationName.isEmpty() -> "정류장을 고르면 위치를 확인해요 (반경 밖으로 벗어나면 그날 알림을 쉬어요)"
-            stationLat != 0.0 && stationLng != 0.0 -> "📍 정류장 위치 확인됨 · 반경 밖으로 벗어나면 그날 알림을 멈춰요"
+            stationLat != 0.0 && stationLng != 0.0 ->
+                "📍 정류장 위치 확인됨 (${String.format(Locale.KOREA, "%.3f, %.3f", stationLat, stationLng)}) · 반경 밖으로 벗어나면 그날 알림을 멈춰요"
             else -> "📍 정류장 위치를 찾지 못했어요 · 이 설정은 반경 자동 끄기를 건너뛰어요"
         }
     }
@@ -611,14 +612,21 @@ class EditActivity : StyledActivity() {
     private fun geocodeStation(name: String) {
         geoLine.text = "📍 정류장 위치 확인 중…"
         val appCtx = applicationContext
+        // 현재 위치(마지막 저장 위치) 주변을 먼저 찾게 해 동명 정류장이 다른 도시로 잡히는 것을 줄인다
+        val near = Loc.last(appCtx, prefs)
         io.execute {
-            val p = try { Loc.geocode(appCtx, name) } catch (e: Exception) { null }
+            val p = try { Loc.geocode(appCtx, name, near) } catch (e: Exception) { null }
             ui.post {
                 if (isFinishing || isDestroyed) return@post
                 if (stationName != name) return@post
-                if (p != null) {
+                // 현재 위치에서 너무 멀거나(80km 밖) 좌표를 못 찾으면 0.0 으로 두어 반경 판정을 건너뛰게 한다
+                if (p != null && (near == null ||
+                        Loc.distanceMeters(near.first, near.second, p.first, p.second) <= 80_000.0)) {
                     stationLat = p.first
                     stationLng = p.second
+                } else {
+                    stationLat = 0.0
+                    stationLng = 0.0
                 }
                 renderGeoLine()
             }
@@ -675,6 +683,8 @@ class EditActivity : StyledActivity() {
         val i = list.indexOfFirst { it.id == base.id }
         if (i >= 0) list[i] = base else list.add(base)
         prefs.saveSettings(list)
+        // 저장한 설정이 위젯에 바로 반영되게 한다 (W5)
+        WidgetUpdater.notifySettingsChanged(this)
         Toast.makeText(this, "저장했어요", Toast.LENGTH_SHORT).show()
         finish()
     }

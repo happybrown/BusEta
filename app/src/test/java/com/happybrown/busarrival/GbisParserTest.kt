@@ -82,6 +82,7 @@ class GbisParserTest {
         assertFalse(empty.endBus1)
         assertEquals("11", empty.routeTypeCd)
         assertEquals("PASS", empty.flag)
+        assertEquals("1", empty.runBusFlag)
 
         val run = list[1]
         assertEquals("7007-1", run.routeNm)
@@ -97,6 +98,7 @@ class GbisParserTest {
         assertEquals("V100", run.vehId1)
         assertEquals("14", run.routeTypeCd)
         assertEquals("23:50", run.lastTime)
+        assertEquals("", run.runBusFlag)
     }
 
     @Test
@@ -157,15 +159,32 @@ class GbisParserTest {
         assertEquals(3, snap.locationNo1)
         assertEquals(12, snap.remainSeat1)
         assertEquals(23, snap.nextMin2)
+        assertEquals("RUN", snap.status)
         assertEquals("", snap.error)
+        assertEquals(1234L, snap.updatedAt)
+        assertEquals(1234L, snap.lastAttemptAt)
+        assertEquals(7, snap.lastGoodEtaMin)
+        assertEquals(1234L, snap.lastGoodAt)
 
         val back = WidgetSnapshot.fromJson(snap.toJson())
         assertEquals(snap, back)
 
+        // 목록에 노선이 없으면(통신 실패·미운행) 마지막 성공 시각(0)은 그대로고 시도 시각만 남는다
         val err = WidgetSnapshot.fromArrival(s, null, 5678L)
         assertEquals(-1, err.etaMin)
         assertTrue(err.error.isNotEmpty())
-        assertEquals(5678L, err.updatedAt)
+        assertEquals(0L, err.updatedAt)
+        assertEquals(5678L, err.lastAttemptAt)
+        assertEquals(-1, err.lastGoodEtaMin)
         assertNull(WidgetSnapshot.fromJson(null))
+
+        // PASS 응답은 오류가 아니라 상태(PASS)로 저장된다
+        val passArrival = GbisParser.parseArrivals(arrivalsJson)[0]
+        val passSetting = s.copy(routeId = "206000007", routeNm = "102")
+        val passSnap = WidgetSnapshot.fromArrival(passSetting, passArrival, 9999L)
+        assertEquals(-1, passSnap.etaMin)
+        assertEquals("PASS", passSnap.status)
+        assertEquals("", passSnap.error)
+        assertEquals(9999L, passSnap.updatedAt)
     }
 }
