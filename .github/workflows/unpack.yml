@@ -1,0 +1,27 @@
+name: Unpack source 2
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack zip and commit
+        run: |
+          if [ ! -f busarrival-src.zip ]; then
+            echo "no zip"
+            exit 0
+          fi
+          unzip -o busarrival-src.zip -d . -x '.github/*'
+          rm busarrival-src.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "BusEta 최신 코드 및 공휴일 알림 복원"
+          git push
