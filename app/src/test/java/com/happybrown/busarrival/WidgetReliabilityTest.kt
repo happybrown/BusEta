@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
 
 class WidgetReliabilityTest {
 
@@ -142,30 +143,32 @@ class WidgetReliabilityTest {
         assertEquals(3000L, far.lastAttemptAt)
     }
 
-    // ── W4: 위젯 정류장 선택 우선순위 ──
+    // ── W4: 위젯 정류장 선택 우선순위 (v0.6.4 시간대 밖일 때의 폴백) ──
 
     @Test
-    fun pickPrefersPinnedThenLastHeroThenNearestThenFirst() {
+    fun pickFallsBackToPinnedThenNearestThenFirstOutsideWindows() {
+        // 목요일 낮 12시 — 어떤 설정의 시간대(07~09)에도 들지 않는 시각
+        val noon = StopSelector.nowContext(
+            Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 31, 12, 0, 0) }, false
+        )
         val near = setting(id = "near", lat = 37.4201, lng = 127.0001)
         val far = setting(id = "far", lat = 37.50, lng = 127.10)
         val lastHero = setting(id = "hero", lat = 37.45, lng = 127.05)
         val pinned = setting(id = "pin", lat = 37.49, lng = 127.09, pinned = true)
         val loc = 37.42 to 127.00
 
-        // 고정(★)이 가장 우선
-        assertEquals("pin", WidgetPick.pick(listOf(near, lastHero, far, pinned), "hero", loc)?.id)
-        // 고정 없음 → 앱에서 마지막으로 보던 정류장 (가깝지 않아도)
-        assertEquals("hero", WidgetPick.pick(listOf(near, lastHero, far), "hero", loc)?.id)
-        // lastHero 가 없거나 삭제됐으면 위치상 가장 가까운 곳
-        assertEquals("near", WidgetPick.pick(listOf(near, far), "hero", loc)?.id)
-        assertEquals("near", WidgetPick.pick(listOf(near, far), null, loc)?.id)
-        // 위치를 모르면 첫 켜진 설정
-        assertEquals("near", WidgetPick.pick(listOf(near, far), "", null)?.id)
-        // 꺼진 설정은 고정/히어로보다 켜진 설정을 우선, 켜진 것이 없으면 꺼진 것도 고른다
+        // 시간대 밖: 고정(★) → 가까운 곳 → 첫 켜진 설정
+        assertEquals("pin", StopSelector.pick(listOf(near, lastHero, far, pinned), loc, noon, lastHeroId = "hero")?.id)
+        assertEquals("near", StopSelector.pick(listOf(near, lastHero, far), loc, noon, lastHeroId = "hero")?.id)
+        assertEquals("near", StopSelector.pick(listOf(near, far), loc, noon)?.id)
+        // 위치를 모르면 lastHero 가 있으면 그 설정, 없으면 첫 켜진 설정
+        assertEquals("hero", StopSelector.pick(listOf(near, lastHero, far), null, noon, lastHeroId = "hero")?.id)
+        assertEquals("near", StopSelector.pick(listOf(near, far), null, noon, lastHeroId = "")?.id)
+        // 꺼진 설정은 고정·히어로보다 켜진 설정을 우선, 켜진 것이 없으면 첫 설정
         val offPinned = setting(id = "offPin", pinned = true, enabled = false)
-        assertEquals("near", WidgetPick.pick(listOf(offPinned, near), "offPin", loc)?.id)
-        assertEquals("offPin", WidgetPick.pick(listOf(offPinned), null, null)?.id)
-        assertNull(WidgetPick.pick(emptyList(), "x", loc))
+        assertEquals("near", StopSelector.pick(listOf(offPinned, near), loc, noon, lastHeroId = "offPin")?.id)
+        assertEquals("offPin", StopSelector.pick(listOf(offPinned), null, noon)?.id)
+        assertNull(StopSelector.pick(emptyList(), loc, noon))
     }
 
     // ── P0-4: 요청 순번(가장 최신 응답만 반영) ──
