@@ -4,9 +4,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
@@ -19,7 +17,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatEditText
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -236,36 +233,6 @@ abstract class StyledActivity : AppCompatActivity() {
             hPad = hPad, vPad = vPad,
             stroke = if (u == SeatUrgency.UNKNOWN) pal.border else null
         ).apply { fontFeatureSettings = "tnum" }
-    }
-
-    /**
-     * 도착 카드 배경: 기본 배경 위에 노선색 은은한 워시와 오른쪽 아래 반투명 버스 실루엣을 깐다.
-     * 전경 글자·좌석 배지가 항상 또렷하도록 낮은 알파만 쓴다.
-     */
-    protected fun arrivalCardBackground(
-        base: Drawable,
-        routeTypeCd: String,
-        radiusDp: Float,
-        washAlpha: Float,
-        markAlpha: Float,
-        markWidthDp: Int,
-        markHeightDp: Int,
-        insetEndDp: Int,
-        insetBottomDp: Int
-    ): Drawable {
-        val wm = RouteVisuals.watermark(routeTypeCd)
-        val wash = GradientDrawable(
-            GradientDrawable.Orientation.RIGHT_LEFT,
-            intArrayOf(argb(washAlpha, wm.color), argb(0f, wm.color))
-        ).apply { cornerRadius = radiusDp * resources.displayMetrics.density }
-        val resId = if (wm.silhouette == BusWatermark.COACH) R.drawable.ic_bus_coach_watermark else R.drawable.ic_bus_city_watermark
-        val mark = ContextCompat.getDrawable(this, resId)!!.mutate().apply { setTint(argb(markAlpha, wm.color)) }
-        val ld = LayerDrawable(arrayOf(base, wash, mark))
-        ld.setLayerGravity(2, Gravity.END or Gravity.BOTTOM)
-        ld.setLayerWidth(2, dp(markWidthDp))
-        ld.setLayerHeight(2, dp(markHeightDp))
-        ld.setLayerInset(2, 0, 0, dp(insetEndDp), dp(insetBottomDp))
-        return ld
     }
 
     protected fun routeBadge(routeTypeCd: String): TextView? {

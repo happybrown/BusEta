@@ -98,16 +98,6 @@ object WidgetUpdater {
         updateAllWidgets(ctx)
     }
 
-    /** 위젯 카드 뒤에 깔 노선색 반투명 버스 실루엣 */
-    private fun widgetWatermarkRes(routeTypeCd: String): Int = when (RouteVisuals.watermark(routeTypeCd).silhouette) {
-        BusWatermark.COACH -> R.drawable.widget_wm_red
-        BusWatermark.CITY -> when (RouteTypes.category(routeTypeCd)) {
-            RouteCategory.CITY -> R.drawable.widget_wm_teal
-            RouteCategory.VILLAGE -> R.drawable.widget_wm_amber
-            else -> R.drawable.widget_wm_blue
-        }
-    }
-
     fun buildViews(ctx: Context, p: Prefs): RemoteViews {
         val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -140,12 +130,7 @@ object WidgetUpdater {
             rv.setTextViewText(R.id.widget_updated, "")
             rv.setViewVisibility(R.id.widget_type, View.GONE)
             rv.setViewVisibility(R.id.widget_seat, View.GONE)
-            rv.setViewVisibility(R.id.widget_watermark, View.GONE)
         } else {
-            // 노선색 반투명 버스 실루엣을 카드 뒤에 깐다
-            rv.setViewVisibility(R.id.widget_watermark, View.VISIBLE)
-            rv.setImageViewResource(R.id.widget_watermark, widgetWatermarkRes(snap.routeTypeCd))
-
             rv.setTextViewText(R.id.widget_route, (if (snap.routeNm.isEmpty()) "노선" else snap.routeNm) + "번")
             val cat = RouteTypes.label(snap.routeTypeCd)
             if (cat != null) {

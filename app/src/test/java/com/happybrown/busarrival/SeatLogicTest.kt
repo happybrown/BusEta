@@ -53,45 +53,4 @@ class SeatLogicTest {
         assertNull(SeatLogic.hint(14))
         assertNull(SeatLogic.hint(-1))
     }
-
-    @Test
-    fun routeWatermarkMapping() {
-        // 광역(14·16·51~53): 빨간 코치
-        for (code in listOf("14", "16", "51", "52", "53", " 14 ")) {
-            val wm = RouteVisuals.watermark(code)
-            assertEquals("routeTypeCd=$code", RouteVisuals.RED_WIDE, wm.color)
-            assertEquals("routeTypeCd=$code", BusWatermark.COACH, wm.silhouette)
-        }
-        // 직행좌석(11·12·17·21·22·41~43): 빨간 코치
-        for (code in listOf("11", "12", "17", "21", "22", "41", "42", "43")) {
-            val wm = RouteVisuals.watermark(code)
-            assertEquals("routeTypeCd=$code", RouteVisuals.RED_DIRECT, wm.color)
-            assertEquals("routeTypeCd=$code", BusWatermark.COACH, wm.silhouette)
-        }
-        // 시내(13·15·23): 청록 시내버스
-        for (code in listOf("13", "15", "23")) {
-            val wm = RouteVisuals.watermark(code)
-            assertEquals("routeTypeCd=$code", RouteVisuals.TEAL_CITY, wm.color)
-            assertEquals("routeTypeCd=$code", BusWatermark.CITY, wm.silhouette)
-        }
-        // 마을(30): 앰버 시내버스
-        val village = RouteVisuals.watermark("30")
-        assertEquals(RouteVisuals.AMBER_VILLAGE, village.color)
-        assertEquals(BusWatermark.CITY, village.silhouette)
-        // 유형 미상·공백: 오션블루 시내버스
-        for (code in listOf("", "  ", "99", "abc")) {
-            val wm = RouteVisuals.watermark(code)
-            assertEquals("routeTypeCd=$code", RouteVisuals.BLUE_NEUTRAL, wm.color)
-            assertEquals("routeTypeCd=$code", BusWatermark.CITY, wm.silhouette)
-        }
-    }
-
-    @Test
-    fun watermarkColorsMatchDesign() {
-        assertEquals(0xFFDC2626.toInt(), RouteVisuals.RED_WIDE)
-        assertEquals(0xFFEF4444.toInt(), RouteVisuals.RED_DIRECT)
-        assertEquals(0xFF0EA5A4.toInt(), RouteVisuals.TEAL_CITY)
-        assertEquals(0xFFF59E0B.toInt(), RouteVisuals.AMBER_VILLAGE)
-        assertEquals(0xFF0A7AFF.toInt(), RouteVisuals.BLUE_NEUTRAL)
-    }
 }

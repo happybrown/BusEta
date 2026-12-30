@@ -723,33 +723,6 @@ class MainActivity : StyledActivity() {
         banner.visibility = View.GONE
         nextWrap.visibility = View.GONE
         errorCard.visibility = View.GONE
-        applyHeroBackground("")
-    }
-
-    /** 도착판 배경에 노선색 반투명 버스 실루엣을 깐다 */
-    private fun applyHeroBackground(routeTypeCd: String) {
-        val wm = RouteVisuals.watermark(routeTypeCd)
-        val base = gradient(
-            pal.heroFrom, pal.heroTo, 28f, GradientDrawable.Orientation.TL_BR,
-            strokeColor = argb(0.34f, wm.color)
-        )
-        hero.background = arrivalCardBackground(
-            base, routeTypeCd, 28f,
-            washAlpha = 0.12f, markAlpha = 0.18f,
-            markWidthDp = 132, markHeightDp = 80, insetEndDp = 8, insetBottomDp = 2
-        )
-    }
-
-    /** 다다음 버스 카드 배경에 같은 노선색 반투명 버스 실루엣을 깐다 */
-    private fun applyNextBackground(routeTypeCd: String) {
-        val wm = RouteVisuals.watermark(routeTypeCd)
-        val base = rounded(pal.surface, 22f, argb(if (pal.isDark) 0.34f else 0.26f, wm.color))
-        nextBody.background = arrivalCardBackground(
-            base, routeTypeCd, 22f,
-            washAlpha = if (pal.isDark) 0.10f else 0.06f,
-            markAlpha = if (pal.isDark) 0.16f else 0.10f,
-            markWidthDp = 104, markHeightDp = 62, insetEndDp = 10, insetBottomDp = 4
-        )
     }
 
     private fun refreshArrival(manual: Boolean) {
@@ -824,7 +797,6 @@ class MainActivity : StyledActivity() {
                         heroSub.text = "도착 정보를 불러오지 못했어요"
                         heroMeta.text = "인터넷 연결을 확인하고 다시 시도해 주세요"
                         nextWrap.visibility = View.GONE
-                        applyHeroBackground(setting.routeTypeCd)
                     }
                 }
             }
@@ -833,7 +805,6 @@ class MainActivity : StyledActivity() {
 
     private fun renderLoading() {
         val s = heroSetting ?: return
-        applyHeroBackground(s.routeTypeCd)
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(s.routeTypeCd)
@@ -885,8 +856,6 @@ class MainActivity : StyledActivity() {
         val s = heroSetting ?: return
         val a = arrival
         val routeType = a?.routeTypeCd?.ifEmpty { null } ?: s.routeTypeCd
-        applyHeroBackground(routeType)
-        applyNextBackground(routeType)
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(routeType)
@@ -998,7 +967,6 @@ class MainActivity : StyledActivity() {
 
     /** 정류장 반경 밖에 있을 때: 도착 정보 대신 위치 안내 */
     private fun renderFar(s: BusSetting, dist: Double, radius: Int) {
-        applyHeroBackground(s.routeTypeCd)
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(s.routeTypeCd)

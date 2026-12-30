@@ -145,30 +145,6 @@ object RouteTypes {
     fun label(routeTypeCd: String): String? = category(routeTypeCd)?.label
 }
 
-// ───────────────────────────── 노선색 버스 워터마크 ─────────────────────────────
-
-/** 카드 뒤에 깔 실루엣 종류: 광역·직행은 고속형 코치, 시내·마을·기타는 시내버스 */
-enum class BusWatermark { COACH, CITY }
-
-data class RouteWatermark(val color: Int, val silhouette: BusWatermark)
-
-object RouteVisuals {
-    val RED_WIDE = 0xFFDC2626.toInt()
-    val RED_DIRECT = 0xFFEF4444.toInt()
-    val TEAL_CITY = 0xFF0EA5A4.toInt()
-    val AMBER_VILLAGE = 0xFFF59E0B.toInt()
-    val BLUE_NEUTRAL = 0xFF0A7AFF.toInt()
-
-    /** 실제 routeTypeCd 로 노선색·버스 실루엣을 고른다. 모르는 유형은 바다빛 파랑 시내버스 */
-    fun watermark(routeTypeCd: String): RouteWatermark = when (RouteTypes.category(routeTypeCd)) {
-        RouteCategory.WIDE -> RouteWatermark(RED_WIDE, BusWatermark.COACH)
-        RouteCategory.DIRECT -> RouteWatermark(RED_DIRECT, BusWatermark.COACH)
-        RouteCategory.CITY -> RouteWatermark(TEAL_CITY, BusWatermark.CITY)
-        RouteCategory.VILLAGE -> RouteWatermark(AMBER_VILLAGE, BusWatermark.CITY)
-        null -> RouteWatermark(BLUE_NEUTRAL, BusWatermark.CITY)
-    }
-}
-
 // ───────────────────────────── 요일·운행 시간대 ─────────────────────────────
 
 object ScheduleLogic {
