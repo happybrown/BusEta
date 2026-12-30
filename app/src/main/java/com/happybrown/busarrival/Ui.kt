@@ -80,9 +80,9 @@ fun seatStyle(urgency: SeatUrgency, pal: Palette): SeatStyle = when (urgency) {
 /** 화면들이 함께 쓰는 공통 뼈대와 보기 도우미 */
 abstract class StyledActivity : AppCompatActivity() {
 
-    protected lateinit var pal: Palette
+    lateinit var pal: Palette
 
-    protected val nightMode: Boolean
+    val nightMode: Boolean
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,8 +99,34 @@ abstract class StyledActivity : AppCompatActivity() {
         c.isAppearanceLightNavigationBars = !pal.isDark
     }
 
+    /** 위쪽·좌우 여백만 상태바·컷아웃만큼 더한다 (아래 시스템 바는 하단 탭 바가 따로 받는다) */
+    fun applyTopInsetPadding(view: View, l: Int, t: Int, r: Int, b: Int) {
+        view.setPadding(dp(l), dp(t), dp(r), dp(b))
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(dp(l) + bars.left, dp(t) + bars.top, dp(r) + bars.right, dp(b))
+            insets
+        }
+        ViewCompat.requestApplyInsets(view)
+    }
+
+    /** 하단 탭 바가 제스처·3버튼 내비게이션 바 위에 서도록 아래쪽·좌우 여백을 더한다 */
+    fun applyBottomInsetPadding(view: View, l: Int, t: Int, r: Int, b: Int) {
+        view.setPadding(dp(l), dp(t), dp(r), dp(b))
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(dp(l) + bars.left, dp(t), dp(r) + bars.right, dp(b) + bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(view)
+    }
+
     /** 화면 루트에 상태바·내비게이션바(3버튼 내비 포함)·컷아웃 여백을 더한다 */
-    protected fun applyInsetsPadding(view: View, l: Int, t: Int, r: Int, b: Int, ime: Boolean = false) {
+    fun applyInsetsPadding(view: View, l: Int, t: Int, r: Int, b: Int, ime: Boolean = false) {
         view.setPadding(dp(l), dp(t), dp(r), dp(b))
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
             val bars = insets.getInsets(
@@ -113,11 +139,11 @@ abstract class StyledActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(view)
     }
 
-    protected fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    protected fun dpf(v: Float): Float = v * resources.displayMetrics.density
+    fun dpf(v: Float): Float = v * resources.displayMetrics.density
 
-    protected fun tv(text: String, size: Float, color: Int, bold: Boolean = false, tnum: Boolean = false): TextView =
+    fun tv(text: String, size: Float, color: Int, bold: Boolean = false, tnum: Boolean = false): TextView =
         TextView(this).apply {
             this.text = text
             setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
@@ -130,7 +156,7 @@ abstract class StyledActivity : AppCompatActivity() {
             includeFontPadding = false
         }
 
-    protected fun rounded(color: Int, radiusDp: Float, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
+    fun rounded(color: Int, radiusDp: Float, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusDp * resources.displayMetrics.density
@@ -138,7 +164,7 @@ abstract class StyledActivity : AppCompatActivity() {
             if (strokeColor != null) setStroke(dp(strokeDp), strokeColor)
         }
 
-    protected fun gradient(
+    fun gradient(
         from: Int, to: Int, radiusDp: Float,
         orientation: GradientDrawable.Orientation = GradientDrawable.Orientation.TL_BR,
         strokeColor: Int? = null
@@ -147,12 +173,12 @@ abstract class StyledActivity : AppCompatActivity() {
         if (strokeColor != null) setStroke(dp(1), strokeColor)
     }
 
-    protected fun ripple(bg: android.graphics.drawable.Drawable, rippleColor: Int? = null): RippleDrawable {
+    fun ripple(bg: android.graphics.drawable.Drawable, rippleColor: Int? = null): RippleDrawable {
         val rc = rippleColor ?: argb(if (pal.isDark) 0.16f else 0.10f, if (pal.isDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt())
         return RippleDrawable(ColorStateList.valueOf(rc), bg, null)
     }
 
-    protected fun card(radiusDp: Float = 24f, fill: Int = pal.surface, stroke: Int? = pal.border, elev: Int = 1): LinearLayout =
+    fun card(radiusDp: Float = 24f, fill: Int = pal.surface, stroke: Int? = pal.border, elev: Int = 1): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(fill, radiusDp, stroke)
@@ -160,25 +186,25 @@ abstract class StyledActivity : AppCompatActivity() {
             elevation = dp(elev).toFloat()
         }
 
-    protected fun lpMatch(top: Int = 0, bottom: Int = 0, start: Int = 0, end: Int = 0): LinearLayout.LayoutParams =
+    fun lpMatch(top: Int = 0, bottom: Int = 0, start: Int = 0, end: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
             topMargin = dp(top); bottomMargin = dp(bottom); marginStart = dp(start); marginEnd = dp(end)
         }
 
-    protected fun lpWrap(top: Int = 0, start: Int = 0, end: Int = 0): LinearLayout.LayoutParams =
+    fun lpWrap(top: Int = 0, start: Int = 0, end: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(top); marginStart = dp(start); marginEnd = dp(end) }
 
-    protected fun lpWeight(weight: Float, top: Int = 0, start: Int = 0, end: Int = 0): LinearLayout.LayoutParams =
+    fun lpWeight(weight: Float, top: Int = 0, start: Int = 0, end: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
             topMargin = dp(top); marginStart = dp(start); marginEnd = dp(end)
         }
 
     /** 둥근 알약 버튼/칩. onClick 이 null 이면 표시용 배지가 된다. */
-    protected fun pill(
+    fun pill(
         label: String, bg: Int, fg: Int,
         bold: Boolean = true, size: Float = 13.5f,
         hPad: Int = 14, vPad: Int = 10,
@@ -200,14 +226,14 @@ abstract class StyledActivity : AppCompatActivity() {
         }
     }
 
-    protected fun primaryPill(label: String, onClick: () -> Unit): TextView =
+    fun primaryPill(label: String, onClick: () -> Unit): TextView =
         pill(label, pal.primary, pal.onPrimary, size = 15f, hPad = 18, vPad = 13, onClick = onClick)
 
-    protected fun softPill(label: String, soft: Int, softText: Int, size: Float = 13f, onClick: (() -> Unit)? = null): TextView =
+    fun softPill(label: String, soft: Int, softText: Int, size: Float = 13f, onClick: (() -> Unit)? = null): TextView =
         pill(label, soft, softText, size = size, hPad = 12, vPad = 8, onClick = onClick)
 
     /** 빈좌석 배지 색·문구 적용. 정보가 없으면 차분한 '좌석 정보 없음' 알약 */
-    protected fun styleSeatBadge(view: TextView, remainSeat: Int, onHero: Boolean = false) {
+    fun styleSeatBadge(view: TextView, remainSeat: Int, onHero: Boolean = false) {
         val u = SeatLogic.urgency(remainSeat)
         val label = SeatLogic.badgeLabel(remainSeat)
         if (label == null) {
@@ -223,7 +249,7 @@ abstract class StyledActivity : AppCompatActivity() {
     }
 
     /** 카드(다다음 버스 등)에 쓰는 빈좌석 알약 */
-    protected fun seatChip(remainSeat: Int, size: Float = 14.5f, hPad: Int = 12, vPad: Int = 8): TextView {
+    fun seatChip(remainSeat: Int, size: Float = 14.5f, hPad: Int = 12, vPad: Int = 8): TextView {
         val u = SeatLogic.urgency(remainSeat)
         val label = SeatLogic.badgeLabel(remainSeat) ?: "좌석 정보 없음"
         val st = seatStyle(u, pal)
@@ -235,7 +261,7 @@ abstract class StyledActivity : AppCompatActivity() {
         ).apply { fontFeatureSettings = "tnum" }
     }
 
-    protected fun routeBadge(routeTypeCd: String): TextView? {
+    fun routeBadge(routeTypeCd: String): TextView? {
         val cat = RouteTypes.category(routeTypeCd) ?: return null
         val (bg, fg) = when (cat) {
             RouteCategory.WIDE -> pal.coralSoft to pal.coralSoftText
@@ -246,7 +272,7 @@ abstract class StyledActivity : AppCompatActivity() {
         return pill(cat.label, bg, fg, size = 11.5f, hPad = 8, vPad = 4)
     }
 
-    protected fun switchWidget(checked: Boolean, onChange: (Boolean) -> Unit): MaterialSwitch =
+    fun switchWidget(checked: Boolean, onChange: (Boolean) -> Unit): MaterialSwitch =
         MaterialSwitch(this).apply {
             isChecked = checked
             val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
@@ -256,7 +282,7 @@ abstract class StyledActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, v -> onChange(v) }
         }
 
-    protected fun switchRow(label: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
+    fun switchRow(label: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -270,7 +296,7 @@ abstract class StyledActivity : AppCompatActivity() {
         return row
     }
 
-    protected fun editInput(hint: String, singleLine: Boolean = true): EditText =
+    fun editInput(hint: String, singleLine: Boolean = true): EditText =
         AppCompatEditText(this).apply {
             this.hint = hint
             setSingleLine(singleLine)
@@ -281,7 +307,7 @@ abstract class StyledActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
-    protected fun hDivider(color: Int = pal.border): View = View(this).apply {
+    fun hDivider(color: Int = pal.border): View = View(this).apply {
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
             topMargin = dp(12); bottomMargin = dp(12)
         }
