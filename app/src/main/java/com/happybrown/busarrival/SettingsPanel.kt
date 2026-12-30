@@ -1,0 +1,347 @@
+package com.happybrown.busarrival
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+
+/**
+ * 설정 탭: 테마·자동 새로고침·반경 자동 끄기·알림 소리/진동·권한 상태·JSON 백업·앱 정보.
+ * 예전 전용 SettingsActivity 화면을 그대로 탭 안으로 옮겨 단일 구현으로 쓴다.
+ */
+class SettingsPanel(
+    private val host: MainActivity,
+    private val prefs: Prefs,
+    private val launchExport: () -> Unit,
+    private val launchImport: () -> Unit
+) {
+    private lateinit var content: LinearLayout
+    private var statusMessage: String = ""
+
+    fun build(): View {
+        val pal = host.pal
+        val root = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        host.applyTopInsetPadding(root, 16, 8, 16, 24)
+
+        val header = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(host.dp(4), host.dp(8), host.dp(4), host.dp(10))
+        }
+        val headCol = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        headCol.addView(host.tv("설정", 26f, pal.text, true))
+        headCol.addView(host.tv("테마 · 새로고침 · 알림 · 권한 · 백업", 12.5f, pal.dim).apply {
+            setPadding(0, host.dp(4), 0, 0)
+        })
+        header.addView(headCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(header)
+
+        content = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(content)
+
+        rebuild()
+        return ScrollView(host).apply {
+            setBackgroundColor(pal.bg)
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(root)
+        }
+    }
+
+    /** 탭으로 돌아오거나 권한 결과·가져오기 뒤에 다시 그린다 */
+    fun refresh() {
+        if (::content.isInitialized) rebuild()
+    }
+
+    private fun rebuild() {
+        val pal = host.pal
+        content.removeAllViews()
+
+        // ── 테마 ──
+        val themeCard = host.card(radiusDp = 24f)
+        themeCard.addView(host.tv("테마", 16f, pal.text, true))
+        themeCard.addView(host.tv("앱을 켜는 순간 선택한 테마가 바로 적용돼요", 12.5f, pal.dim).apply {
+            setPadding(0, host.dp(4), 0, host.dp(12))
+        })
+        themeCard.addView(chipRows(
+            listOf("시스템" to 0, "라이트" to 1, "다크" to 2),
+            selected = prefs.themeMode
+        ) { mode ->
+            prefs.themeMode = mode
+            BusEtaApp.applyThemeMode(mode)
+            host.onGlobalSettingsChanged()
+            rebuild()
+        })
+        content.addView(themeCard, host.lpMatch(top = 4))
+
+        // ── 자동 새로고침 ──
+        val refreshCard = host.card(radiusDp = 24f)
+        refreshCard.addView(host.tv("자동 새로고침", 16f, pal.text, true))
+        refreshCard.addView(host.tv("도착판을 새로 불러오는 간격", 12.5f, pal.dim).apply {
+            setPadding(0, host.dp(4), 0, host.dp(12))
+        })
+        refreshCard.addView(chipRows(
+            listOf("15초" to 15, "30초" to 30, "60초" to 60),
+            selected = prefs.refreshSec
+        ) { sec ->
+            prefs.refreshSec = sec
+            host.onGlobalSettingsChanged()
+            rebuild()
+        })
+        content.addView(refreshCard, host.lpMatch(top = 14))
+
+        // ── 자동 끄기 반경 ──
+        val radiusCard = host.card(radiusDp = 24f)
+        radiusCard.addView(host.tv("정류장 반경 자동 끄기", 16f, pal.text, true))
+        radiusCard.addView(host.tv("정류장에서 이 반경 밖으로 벗어나면 그날 알림을 쉬어요 (위치 권한 필요)", 12.5f, pal.dim).apply {
+            setPadding(0, host.dp(4), 0, host.dp(12))
+        })
+        radiusCard.addView(chipRows(
+            listOf("사용 안 함" to 0, "1km" to 1000, "2km" to 2000, "3km" to 3000, "5km" to 5000),
+            selected = prefs.autoDisableRadiusM
+        ) { m ->
+            prefs.setAutoDisableRadius(m)
+            host.onGlobalSettingsChanged()
+            rebuild()
+        })
+        content.addView(radiusCard, host.lpMatch(top = 14))
+
+        // ── 알림 소리·진동 ──
+        val alertCard = host.card(radiusDp = 24f)
+        alertCard.addView(host.tv("알림", 16f, pal.text, true))
+        alertCard.addView(host.switchRow("알림 받기", "끄면 도착 알림을 보내지 않아요", prefs.enabled) {
+            prefs.enabled = it
+            host.onGlobalSettingsChanged()
+        })
+        alertCard.addView(host.switchRow("소리", "도착 알림에 소리를 울려요", prefs.soundOn) {
+            prefs.soundOn = it
+        })
+        alertCard.addView(host.switchRow("진동", "도착 알림에 진동을 울려요", prefs.vibrateOn) {
+            prefs.vibrateOn = it
+        })
+        content.addView(alertCard, host.lpMatch(top = 14))
+
+        // ── 권한 상태 ──
+        val permCard = host.card(radiusDp = 24f)
+        permCard.addView(host.tv("권한 상태", 16f, pal.text, true))
+        permCard.addView(host.tv("알림과 위치 권한이 켜져 있어야 제때 알려드려요", 12.5f, pal.dim).apply {
+            setPadding(0, host.dp(4), 0, host.dp(4))
+        })
+        val notifRuntimeOk = Build.VERSION.SDK_INT < 33 ||
+            host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val notifEnabled = NotificationManagerCompat.from(host).areNotificationsEnabled()
+        val notifOk = notifRuntimeOk && notifEnabled
+        when {
+            notifOk -> permCard.addView(permStatusRow("🔔", "알림", true, null, null))
+            !notifRuntimeOk -> permCard.addView(permStatusRow("🔔", "알림", false, "권한 허용") {
+                host.requestNotifPermission()
+            })
+            else -> permCard.addView(permStatusRow("🔔", "알림", false, "알림 설정") {
+                host.openNotificationSettings()
+            })
+        }
+        val locOk = host.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (locOk) permCard.addView(permStatusRow("📍", "위치", true, null, null))
+        else permCard.addView(permStatusRow("📍", "위치", false, "권한 허용") { host.requestLocationPermission() })
+        content.addView(permCard, host.lpMatch(top = 14))
+
+        // ── 백업 ──
+        val backupCard = host.card(radiusDp = 24f)
+        backupCard.addView(host.tv("백업 · 복원", 16f, pal.text, true))
+        backupCard.addView(
+            host.tv("저장한 정류장 설정과 앱 설정을 JSON 파일로 내보내고 다시 불러올 수 있어요.", 12.5f, pal.dim)
+                .apply { setPadding(0, host.dp(4), 0, host.dp(12)) }
+        )
+        val backupRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+        backupRow.addView(host.pill("⬇ JSON 내보내기", pal.primarySoft, pal.primarySoftText, size = 13.5f, hPad = 10, vPad = 11) {
+            try {
+                launchExport()
+            } catch (e: Exception) {
+                showStatus("⚠ 파일 저장 화면을 열지 못했어요")
+            }
+        }, host.lpWeight(1f))
+        backupRow.addView(host.pill("⬆ JSON 가져오기", pal.surface2, pal.text, size = 13.5f, hPad = 10, vPad = 11) {
+            try {
+                launchImport()
+            } catch (e: Exception) {
+                showStatus("⚠ 파일 선택 화면을 열지 못했어요")
+            }
+        }, host.lpWeight(1f, start = 8))
+        backupCard.addView(backupRow)
+        if (statusMessage.isNotEmpty()) {
+            backupCard.addView(host.tv(statusMessage, 13f, pal.primarySoftText, true).apply {
+                setPadding(host.dp(2), host.dp(10), 0, 0)
+            })
+        }
+        content.addView(backupCard, host.lpMatch(top = 14))
+
+        // ── 정보 ──
+        val aboutCard = host.card(radiusDp = 24f)
+        aboutCard.addView(host.tv("버스에타 정보", 16f, pal.text, true))
+        val version = try {
+            @Suppress("DEPRECATION")
+            host.packageManager.getPackageInfo(host.packageName, 0).versionName ?: "—"
+        } catch (e: Exception) {
+            "—"
+        }
+        aboutCard.addView(host.tv("버전  v$version", 13.5f, pal.text).apply { setPadding(0, host.dp(8), 0, 0) })
+        aboutCard.addView(host.tv("도착 정보: 경기버스정보 실시간 공개 API · 로그인·키 없음", 12.5f, pal.dim).apply {
+            setPadding(0, host.dp(4), 0, 0)
+        })
+        aboutCard.addView(host.pill("GitHub 저장소 열기", pal.surface2, pal.text, size = 13f, hPad = 12, vPad = 9) {
+            try {
+                host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/happybrown/BusEta")))
+            } catch (e: Exception) {
+                Toast.makeText(host, "브라우저를 열지 못했어요", Toast.LENGTH_SHORT).show()
+            }
+        }, host.lpWrap(top = 12))
+        content.addView(aboutCard, host.lpMatch(top = 14))
+
+        content.addView(host.tv("버스에타 · BusEta", 11f, pal.dim).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, host.dp(18), 0, 0)
+        })
+    }
+
+    private fun permStatusRow(
+        icon: String, label: String, ok: Boolean, actionLabel: String?, action: (() -> Unit)?
+    ): View {
+        val pal = host.pal
+        val row = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, host.dp(10), 0, host.dp(2))
+        }
+        row.addView(host.tv(icon, 17f, pal.text))
+        row.addView(host.tv(label, 15f, pal.text, true).apply { setPadding(host.dp(8), 0, 0, 0) })
+        row.addView(View(host), LinearLayout.LayoutParams(0, 1, 1f))
+        if (ok) {
+            row.addView(host.softPill("허용됨", pal.tealSoft, pal.tealSoftText, size = 12.5f))
+        } else {
+            row.addView(host.softPill("꺼짐", pal.amberSoft, pal.amberSoftText, size = 12.5f))
+            if (actionLabel != null && action != null) {
+                row.addView(
+                    host.pill(actionLabel, pal.primary, pal.onPrimary, size = 12.5f, hPad = 12, vPad = 8, onClick = action),
+                    host.lpWrap(start = 6)
+                )
+            }
+        }
+        return row
+    }
+
+    /** 선택지 칩들을 한 줄에 3개씩 배치 */
+    private fun chipRows(options: List<Pair<String, Int>>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
+        val pal = host.pal
+        val box = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        val chunks = options.chunked(3)
+        for ((ci, chunk) in chunks.withIndex()) {
+            val row = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((idx, pair) in chunk.withIndex()) {
+                val (label, value) = pair
+                val on = value == selected
+                val chip = TextView(host).apply {
+                    text = label
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    setPadding(host.dp(4), host.dp(11), host.dp(4), host.dp(11))
+                    isClickable = true
+                    setTextColor(if (on) pal.onPrimary else pal.text)
+                    if (on) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    background = host.ripple(host.rounded(if (on) pal.primary else pal.surface2, 999f))
+                    setOnClickListener { onSelect(value) }
+                }
+                row.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { if (idx < chunk.size - 1) marginEnd = host.dp(6) })
+            }
+            for (i in chunk.size until 3) {
+                row.addView(View(host), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = host.dp(6) })
+            }
+            box.addView(row, host.lpMatch(top = if (ci == 0) 0 else 6))
+        }
+        return box
+    }
+
+    // ───────── 백업 파일 ─────────
+
+    fun onExportResult(uri: Uri?) {
+        if (uri == null) return
+        try {
+            val json = BackupCodec.encode(prefs.loadSettings(), prefs.globalSettings(), System.currentTimeMillis())
+            host.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+            showStatus("✓ 백업 파일을 저장했어요 (설정 ${prefs.loadSettings().size}개)")
+        } catch (e: Exception) {
+            showStatus("⚠ 저장하지 못했어요: ${e.message ?: "파일 오류"}")
+        }
+    }
+
+    fun importFrom(uri: Uri) {
+        val text = try {
+            host.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        } catch (e: Exception) {
+            null
+        }
+        if (text == null) {
+            showStatus("⚠ 파일을 읽지 못했어요")
+            return
+        }
+        val decoded = try {
+            BackupCodec.decode(text)
+        } catch (e: IllegalArgumentException) {
+            showStatus("⚠ ${e.message ?: "백업 파일을 읽지 못했어요"}")
+            return
+        }
+        if (decoded.settings.isEmpty() && decoded.global == null) {
+            showStatus("⚠ 가져올 설정이 없어요")
+            return
+        }
+        MaterialAlertDialogBuilder(host)
+            .setTitle("백업 가져오기")
+            .setMessage("설정 ${decoded.settings.size}개를 찾았어요.\n기존 설정에 추가할까요, 아니면 덮어쓸까요?")
+            .setPositiveButton("추가") { _, _ -> applyImport(decoded, replace = false) }
+            .setNeutralButton("덮어쓰기") { _, _ -> applyImport(decoded, replace = true) }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun applyImport(decoded: BackupCodec.Decoded, replace: Boolean) {
+        val current = prefs.loadSettings()
+        val merged: MutableList<BusSetting> = if (replace) {
+            ArrayList(decoded.settings)
+        } else {
+            val out = ArrayList(current)
+            val ids = out.map { it.id }.toMutableSet()
+            for (s in decoded.settings) {
+                var c = s
+                if (c.id in ids) c = c.copy(id = BusSetting.newId(), pinned = false)
+                ids.add(c.id)
+                out.add(c)
+            }
+            out
+        }
+        prefs.saveSettings(merged)
+        decoded.global?.let {
+            prefs.applyGlobalSettings(it)
+            BusEtaApp.applyThemeMode(it.themeMode)
+        }
+        Toast.makeText(host, "✓ 설정 ${merged.size}개로 가져왔어요", Toast.LENGTH_SHORT).show()
+        showStatus("✓ 설정 ${merged.size}개로 가져왔어요")
+        host.onGlobalSettingsChanged()
+        host.onSettingsChanged()
+    }
+
+    fun showStatus(msg: String) {
+        statusMessage = msg
+        if (::content.isInitialized) rebuild()
+    }
+}
