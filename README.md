@@ -61,7 +61,7 @@
 gradle testDebugUnitTest assembleDebug
 ```
 
-단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `OneOffLogic`(1회 알림), 백업 JSON, 경기버스정보 응답 파싱을 다룹니다.
+단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), 백업 JSON, 경기버스정보 응답 파싱을 다룹니다.
 
 ## 배포
 

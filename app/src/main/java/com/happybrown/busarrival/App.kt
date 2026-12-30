@@ -477,8 +477,9 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         val dow = now.get(Calendar.DAY_OF_WEEK)
         val holidayRest = p.skipHolidays && Holidays.isHoliday(today)
         val settings = p.loadSettings()
-        // 자동 반경 판정에는 신선한(5분 이내) 위치만 쓴다. 오래된 위치 한 번으로 알림을 건너뛰지 않게 한다
-        val loc = if (p.locationOff) Loc.last(applicationContext, p, Loc.FRESH_MS) else null
+        // 자동 반경 판정에는 신선한(5분 이내) 위치만 쓴다. 오래된 위치 한 번으로 알림을 건너뛰지 않게 한다.
+        // 위치 조회(LocationManager)는 반경 판정이 정말 필요한 설정이 나올 때 한 번만 한다.
+        val freshLoc = LazyLoc { Loc.last(applicationContext, p, Loc.FRESH_MS) }
         val cache = HashMap<String, List<Arrival>?>()
 
         var anyActive = false
@@ -494,8 +495,9 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             val st = p.stateOf(s.id)
             val myOneOffs = activeOneOffs.filter { it.settingId == s.id }
             val inWin = !holidayRest && ScheduleLogic.isInWindow(s.days, s.startMin, s.endMin, dow, minuteOfDay)
+            val restingToday = ScheduleLogic.isRestingToday(st, today)
             if (!inWin && myOneOffs.isEmpty()) continue
-            if (inWin && myOneOffs.isEmpty() && ScheduleLogic.isRestingToday(st, today)) continue
+            if (inWin && myOneOffs.isEmpty() && restingToday) continue
             anyActive = true
 
             val list = cache.getOrPut(s.stationId) {
@@ -524,13 +526,17 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             }
 
             if (!inWin || arrival == null) continue
-            if (ScheduleLogic.isRestingToday(st, today)) continue
+            if (restingToday) continue
 
             // 정류장에서 반경 밖으로 벗어났으면 이번 주기만 건너뛴다.
             // (예전처럼 그날 하루 알림을 영구 종료하지 않는다 — 오래된 위치 한 번으로 하루 알림이 죽을 수 있었다)
-            if (p.locationOff && loc != null && s.stationLat != 0.0 && s.stationLng != 0.0) {
-                val dist = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
-                if (dist > p.radiusM) continue
+            // 시간대 밖·공휴일·오늘 쉼·위치 차단 꺼짐·좌표 없음이면 여기까지 오지 않아 위치를 묻지 않는다.
+            if (LocationGate.needsRadiusCheck(p.locationOff, holidayRest, restingToday, s, dow, minuteOfDay)) {
+                val loc = freshLoc.get()
+                if (loc != null) {
+                    val dist = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
+                    if (dist > p.radiusM) continue
+                }
             }
 
             val outcome = AlertLogic.evaluate(
@@ -565,7 +571,7 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
 
         // 홈 화면 위젯이 있으면 최신 도착 정보로 갱신한다.
         // 이번 주기에 이미 받은 정류장 목록(cache)을 재사용해 같은 정류장을 두 번 요청하지 않는다.
-        WidgetUpdater.updateFromWorker(applicationContext, p, cache, loc)
+        WidgetUpdater.updateFromWorker(applicationContext, p, cache, freshLoc.loadedValue)
         return Result.success()
     }
 
