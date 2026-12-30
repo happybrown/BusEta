@@ -551,25 +551,136 @@ class RequestGuard {
     fun isLatest(token: Long): Boolean = token == seq
 }
 
-// ───────────────────────────── 위젯 정류장 선택 ─────────────────────────────
+// ───────────────────────────── 시간대 자동 전환 정류장 선택 ─────────────────────────────
 
-object WidgetPick {
-    /**
-     * 위젯이 가리킬 정류장: 고정(★) → 앱에서 마지막으로 보던 정류장 → 현재 위치에서 가장 가까운 곳 → 첫 켜진 설정.
-     */
-    fun pick(settings: List<BusSetting>, lastHeroId: String?, loc: Pair<Double, Double>?): BusSetting? {
-        val pool = settings.filter { it.enabled }.ifEmpty { settings }
-        if (pool.isEmpty()) return null
-        pool.firstOrNull { it.pinned }?.let { return it }
+/**
+ * 지금 시각 기준의 날짜·요일·분·공휴일 휴식 상태.
+ * [StopSelector.nowContext] 로 Calendar 에서 바로 만들고, 단위 테스트에서는 직접 만들어 쓴다.
+ */
+data class TimeContext(
+    /** "yyyy-MM-dd" 오늘 날짜 */
+    val today: String,
+    /** Calendar.DAY_OF_WEEK (1=일 ... 7=토) */
+    val dayOfWeek: Int,
+    /** 0..1439, 자정부터 지난 분 */
+    val minuteOfDay: Int,
+    /** 공휴일이라 알림·시간대를 쉬는 날인지 (skipHolidays && Holidays.isHoliday) */
+    val holidayRest: Boolean = false
+)
+
+/**
+ * 앱(모니터링 히어로)과 홈 화면 위젯이 함께 쓰는 정류장 선택 로직.
+ *
+ * 우선순위
+ *  0. 알림을 눌러 들어온 override (앱 전용·임시)
+ *  1. 지금 시간대에 활성인 정류장 — 여럿이면 위치상 가장 가까운 곳 → 고정(★) → 목록 순서
+ *  2. 고정(★) — 켜진 설정 중 첫 번째
+ *  3. 현재 위치에서 가장 가까운 켜진 설정 (좌표가 있는 설정만, 거의 같은 거리면 lastHeroId)
+ *  4. 첫 켜진 설정 (위치를 모르거나 좌표가 없을 때만 lastHeroId 참고)
+ *
+ * 활성 시간대 판정은 AlertWorker 와 똑같은 ScheduleLogic.isInWindow(자정 넘김 포함)·isRestingToday·
+ * Holidays.isHoliday 를 그대로 재사용한다.
+ */
+object StopSelector {
+
+    fun nowContext(cal: Calendar, skipHolidays: Boolean): TimeContext {
+        val today = ScheduleLogic.dateKey(cal)
+        return TimeContext(
+            today = today,
+            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+            minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE),
+            holidayRest = skipHolidays && Holidays.isHoliday(today)
+        )
+    }
+
+    /** 오늘 쉬는(오늘만 건너뜀 skipDate · 오늘 끔 done) 설정 id 집합 */
+    fun restingIds(settings: List<BusSetting>, today: String, stateOf: (String) -> JSONObject): Set<String> =
+        settings.filter { ScheduleLogic.isRestingToday(stateOf(it.id), today) }.map { it.id }.toSet()
+
+    /** 이 설정이 지금 시간대에 활성인지: 켜져 있고 · 오늘 쉬지 않았고 · 공휴일 휴식이 아니고 · 요일·시간대 안 */
+    fun isActiveNow(s: BusSetting, ctx: TimeContext, restingIds: Set<String>): Boolean {
+        if (!s.enabled) return false
+        if (ctx.holidayRest) return false
+        if (s.id in restingIds) return false
+        return ScheduleLogic.isInWindow(s.days, s.startMin, s.endMin, ctx.dayOfWeek, ctx.minuteOfDay)
+    }
+
+    fun pick(
+        settings: List<BusSetting>,
+        loc: Pair<Double, Double>?,
+        ctx: TimeContext,
+        restingIds: Set<String> = emptySet(),
+        lastHeroId: String? = null,
+        overrideId: String? = null
+    ): BusSetting? {
+        if (settings.isEmpty()) return null
+
+        // 0. 알림을 눌러 들어온 정류장은 잠시 그 설정을 보여 준다 (앱 전용, 화면을 벗어나면 해제)
+        if (!overrideId.isNullOrEmpty()) {
+            (settings.firstOrNull { it.enabled && it.id == overrideId }
+                ?: settings.firstOrNull { it.id == overrideId })?.let { return it }
+        }
+
+        val enabledPool = settings.filter { it.enabled }
+        // 켜진 설정이 하나도 없으면 첫 설정으로 폴백 (기존 동작 유지)
+        if (enabledPool.isEmpty()) return settings.first()
+
+        // 1. 지금 시간대에 활성인 정류장 — 지난 시간대의 lastHeroId·고정(★)보다 우선한다
+        val active = enabledPool.filter { isActiveNow(it, ctx, restingIds) }
+        if (active.isNotEmpty()) {
+            nearestTo(active, loc)?.let { return it }
+            active.firstOrNull { it.pinned }?.let { return it }
+            return active.first()
+        }
+
+        // 2. 고정(★)
+        enabledPool.firstOrNull { it.pinned }?.let { return it }
+
+        // 3. 현재 위치에서 가장 가까운 켜진 설정. 어제 보던 lastHeroId 가 여기를 막지 않는다
+        nearestTo(enabledPool, loc, lastHeroId)?.let { return it }
+
+        // 4. 첫 켜진 설정 — 위치를 모를 때(또는 좌표가 없을 때)만 lastHeroId 를 참고한다
         if (!lastHeroId.isNullOrEmpty()) {
-            pool.firstOrNull { it.id == lastHeroId }?.let { return it }
+            enabledPool.firstOrNull { it.id == lastHeroId }?.let { return it }
         }
-        if (loc != null) {
-            val nearest = pool.filter { it.stationLat != 0.0 && it.stationLng != 0.0 }
-                .minByOrNull { Loc.distanceMeters(loc.first, loc.second, it.stationLat, it.stationLng) }
-            if (nearest != null) return nearest
-        }
-        return pool.first()
+        return enabledPool.first()
+    }
+
+    /**
+     * 날짜·시간대·공휴일·오늘 건너뛰기 변화로 지금 보여 줄 정류장이 바뀌어야 하는지.
+     * 앱의 분 티커가 이 값이 true 일 때 히어로를 다시 고른다. 알림 override 중에는 바꾸지 않는다.
+     */
+    fun shouldSwitchHero(
+        currentHeroId: String?,
+        overrideActive: Boolean,
+        settings: List<BusSetting>,
+        loc: Pair<Double, Double>?,
+        ctx: TimeContext,
+        restingIds: Set<String> = emptySet(),
+        lastHeroId: String? = null
+    ): Boolean {
+        if (overrideActive) return false
+        return pick(settings, loc, ctx, restingIds, lastHeroId)?.id != currentHeroId
+    }
+
+    /**
+     * loc 가 있고 좌표가 유효한 설정이 있으면 가장 가까운 설정을 고른다.
+     * 거리가 같으면(1m 이내) lastHeroId 를, 그것도 없으면 목록 순서를 따른다.
+     * loc 가 없거나 좌표가 있는 설정이 없으면 null.
+     */
+    private fun nearestTo(
+        pool: List<BusSetting>,
+        loc: Pair<Double, Double>?,
+        lastHeroId: String? = null
+    ): BusSetting? {
+        if (loc == null) return null
+        val withDist = pool.filter { it.stationLat != 0.0 && it.stationLng != 0.0 }
+            .map { it to Loc.distanceMeters(loc.first, loc.second, it.stationLat, it.stationLng) }
+        if (withDist.isEmpty()) return null
+        val min = withDist.minOf { it.second }
+        val tied = withDist.filter { it.second - min <= 1.0 }.map { it.first }
+        if (!lastHeroId.isNullOrEmpty()) tied.firstOrNull { it.id == lastHeroId }?.let { return it }
+        return tied.first()
     }
 }
 

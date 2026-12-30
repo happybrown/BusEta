@@ -114,12 +114,20 @@ class MainActivity : StyledActivity() {
     private var farSnapshotKey: String? = null
     /** 알림 탭으로 임시로 히어로에 고정할 설정 id */
     private var heroOverrideId: String? = null
+    /** 시간대·날짜 전환 확인을 마친 마지막 분(now / 60000). 매초 상태 JSON 을 다시 읽지 않게 한다 */
+    private var lastWindowCheckMinute = -1L
 
     private val ticker = object : Runnable {
         override fun run() {
             if (!resumed || currentTab != TAB_MONITOR) return
             updateAsOf()
             val now = System.currentTimeMillis()
+            // 분이 바뀔 때만 시간대·날짜 전환을 확인한다 (자정·시간대 경계를 넘으면 자동 전환)
+            val minuteKey = now / 60000L
+            if (minuteKey != lastWindowCheckMinute) {
+                lastWindowCheckMinute = minuteKey
+                checkTimeWindowSwitch()
+            }
             val s = heroSetting
             if (s != null && loadingSeq == 0L && nextRefreshAt > 0 && now >= nextRefreshAt) {
                 // 위치 갱신은 60초에 한 번만 (매초 requestSingleUpdate 하지 않는다)
@@ -284,7 +292,11 @@ class MainActivity : StyledActivity() {
                 updateBanner()
             }
             updateAsOf()
-            if (resumed) ui.post(ticker)
+            if (resumed) {
+                // 모니터링 탭으로 돌아오면 다음 틱에서 바로 시간대 전환을 점검한다
+                lastWindowCheckMinute = -1L
+                ui.post(ticker)
+            }
         }
         if (changed || !fromUser) {
             when (index) {
@@ -817,15 +829,14 @@ class MainActivity : StyledActivity() {
         }
         val prevHero = heroSetting
         settings = prefs.loadSettings()
-        val enabled = settings.filter { it.enabled }
-        // 알림을 타고 들어온 정류장이 있으면 잠시 그 설정을 히어로로 보여 준다
-        val override = heroOverrideId?.let { id ->
-            enabled.firstOrNull { it.id == id } ?: settings.firstOrNull { it.id == id }
-        }
-        heroSetting = override
-            ?: enabled.firstOrNull { it.pinned }
-            ?: enabled.mapNotNull { s -> distTo(s)?.let { s to it } }.minByOrNull { it.second }?.first
-            ?: enabled.firstOrNull() ?: settings.firstOrNull()
+        // 위젯과 같은 공용 선택 로직: 알림 override → 지금 시간대 활성 → 고정(★) → 가까운 곳 → 첫 켜진 설정
+        val ctx = StopSelector.nowContext(Calendar.getInstance(), prefs.skipHolidays)
+        val resting = StopSelector.restingIds(settings, ctx.today) { prefs.stateOf(it) }
+        heroSetting = StopSelector.pick(
+            settings, myLoc, ctx, resting,
+            lastHeroId = prefs.lastHeroSettingId,
+            overrideId = heroOverrideId
+        )
         countPill.text = if (settings.isEmpty()) "＋ 정류장" else "정류장 ${settings.size}개"
 
         val cur = heroSetting
@@ -865,6 +876,22 @@ class MainActivity : StyledActivity() {
         loadingSeq = 0L
         loadingId = null
         manualQueued = false
+    }
+
+    /**
+     * 분 티커에서 호출: 날짜·시간대·공휴일·오늘 건너뛰기 변화로 지금 보여야 할 정류장이 달라졌으면
+     * 히어로를 전환하고 도착 정보와 위젯을 새로 고친다. 알림을 눌러 들어온 override 중에는 전환하지 않는다.
+     */
+    private fun checkTimeWindowSwitch() {
+        if (heroOverrideId != null) return
+        val ctx = StopSelector.nowContext(Calendar.getInstance(), prefs.skipHolidays)
+        val resting = StopSelector.restingIds(settings, ctx.today) { prefs.stateOf(it) }
+        if (StopSelector.shouldSwitchHero(
+                heroSetting?.id, false, settings, myLoc, ctx, resting, prefs.lastHeroSettingId
+            )
+        ) {
+            reload(refetch = true)
+        }
     }
 
     private fun showEmptyMonitoring() {

@@ -16,11 +16,12 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
-/** 홈 화면 위젯: 고정한(없으면 마지막으로 보던/가장 가까운) 정류장의 다음 버스 도착 시간 */
+/** 홈 화면 위젯: 지금 시간대에 맞는(없으면 고정·가까운·첫) 정류장의 다음 버스 도착 시간. 선택 로직은 StopSelector 하나를 앱과 함께 쓴다. */
 class ArrivalWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         WidgetUpdater.updateAllWidgets(context)
@@ -165,7 +166,7 @@ object WidgetUpdater {
         val app = ctx.applicationContext
         val p = Prefs(app)
         val settings = p.loadSettings()
-        val s = WidgetPick.pick(settings, p.lastHeroSettingId, Loc.last(app, p))
+        val s = pickNow(p, settings, Loc.last(app, p))
         val now = System.currentTimeMillis()
         val prev = p.widgetSnapshot()
         if (s == null) {
@@ -176,6 +177,16 @@ object WidgetUpdater {
         val snap = fetchSnapshot(app, s, prev, now)
         p.setWidgetSnapshot(snap)
         updateAllWidgets(app)
+    }
+
+    /**
+     * 앱(모니터링 히어로)과 같은 공용 선택 로직으로 지금 시각에 보여 줄 정류장을 고른다.
+     * 날짜·시간대·공휴일·오늘 건너뛰기 상태를 그대로 넘겨 지난 날의 lastHeroSettingId 가 시간대를 막지 않게 한다.
+     */
+    private fun pickNow(p: Prefs, settings: List<BusSetting>, loc: Pair<Double, Double>?): BusSetting? {
+        val ctx = StopSelector.nowContext(Calendar.getInstance(), p.skipHolidays)
+        val resting = StopSelector.restingIds(settings, ctx.today) { p.stateOf(it) }
+        return StopSelector.pick(settings, loc, ctx, resting, p.lastHeroSettingId)
     }
 
     private fun fetchSnapshot(ctx: Context, s: BusSetting, prev: WidgetSnapshot?, now: Long): WidgetSnapshot =
@@ -194,7 +205,7 @@ object WidgetUpdater {
         val app = ctx.applicationContext
         if (!hasWidgets(app)) return
         val settings = p.loadSettings()
-        val s = WidgetPick.pick(settings, p.lastHeroSettingId, loc ?: Loc.last(app, p))
+        val s = pickNow(p, settings, loc ?: Loc.last(app, p))
         val now = System.currentTimeMillis()
         val prev = p.widgetSnapshot()
         if (s == null) {
