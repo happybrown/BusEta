@@ -124,13 +124,8 @@ class MainActivity : StyledActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.bg)
-            clipChildren = false
-            clipToPadding = false
         }
-        val host = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
-        }
+        val host = FrameLayout(this)
         root.addView(host, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         buildMonitorPage()
@@ -181,18 +176,28 @@ class MainActivity : StyledActivity() {
     // ───────────────────────── 하단 탭 바 ─────────────────────────
 
     private fun buildBottomNav(): View {
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+            elevation = dp(12).toFloat()
+        }
+        // 상단 얇은 구분선으로 본문과 탭 바 경계를 또렷하게 나눈다
+        outer.addView(View(this).apply { setBackgroundColor(pal.border) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
+            setBackgroundColor(pal.bg)
         }
-        // 제스처·3버튼 내비게이션 바 위에 뜨도록 아래쪽 inset 을 더한다
-        applyBottomInsetPadding(wrap, 16, 4, 16, 8)
+        // 제스처·3버튼 내비게이션 바 위에 서도록 아래쪽 inset 을 더한다
+        applyBottomInsetPadding(wrap, 16, 8, 16, 8)
+        outer.addView(wrap, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(pal.surface, 26f, pal.border)
-            elevation = dp(10).toFloat()
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val tabs = listOf(
@@ -233,7 +238,7 @@ class MainActivity : StyledActivity() {
         wrap.addView(bar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        return wrap
+        return outer
     }
 
     private fun styleTabs() {
