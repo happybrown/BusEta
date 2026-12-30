@@ -15,6 +15,28 @@ object Loc {
     /** 자동 반경 판정에 쓰는 위치의 최대 나이 (5분). 더 오래된 위치는 '오래됨'으로 보고 반경 판정을 건너뛴다. */
     const val FRESH_MS = 5 * 60 * 1000L
 
+    /** 저장해 둔 마지막 위치를 쓰는 기본 최대 나이 (60분) */
+    const val CACHED_MAX_AGE_MS = 60 * 60 * 1000L
+
+    /**
+     * 저장해 둔 마지막 위치만 읽는다. LocationManager(getLastKnownLocation) 를 전혀 건드리지 않는다.
+     * 위젯·백그라운드 갱신처럼 위치를 새로 물어볼 상황이 아닐 때 쓴다.
+     * 저장한 적이 없거나(savedAt <= 0) maxAgeMs 보다 오래됐거나 좌표가 비어 있으면 null.
+     */
+    fun cached(
+        p: Prefs,
+        maxAgeMs: Long = CACHED_MAX_AGE_MS,
+        now: Long = System.currentTimeMillis()
+    ): Pair<Double, Double>? = cached(p.lastLat, p.lastLng, p.lastLocTime, now, maxAgeMs)
+
+    /** 값만 받는 순수 계산 (단위 테스트용). 안드로이드 클래스를 쓰지 않는다. */
+    fun cached(lat: Double, lng: Double, savedAt: Long, now: Long, maxAgeMs: Long): Pair<Double, Double>? {
+        if (savedAt <= 0L) return null
+        if (now - savedAt > maxAgeMs) return null
+        if (lat == 0.0 && lng == 0.0) return null
+        return lat to lng
+    }
+
     /** 마지막으로 확인한 위치(위도, 경도). maxAgeMs 보다 오래된 값은 쓰지 않는다. */
     fun last(ctx: Context, p: Prefs, maxAgeMs: Long = 60 * 60 * 1000L): Pair<Double, Double>? {
         var best: Pair<Double, Double>? = null
@@ -39,9 +61,7 @@ object Loc {
         }
         val now = System.currentTimeMillis()
         if (best != null && now - bestTime <= maxAgeMs) return best
-        val savedAt = p.lastLocTime
-        if (savedAt > 0 && now - savedAt <= maxAgeMs) return p.lastLat to p.lastLng
-        return null
+        return cached(p, maxAgeMs, now)
     }
 
     fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {

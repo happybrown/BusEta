@@ -205,7 +205,7 @@ class EditActivity : StyledActivity() {
         summaryCard.addView(tv("설정 요약", 15f, pal.primarySoftText, true))
         summaryBody = tv("", 13f, pal.text).apply {
             setPadding(0, dp(8), 0, 0)
-            setLineSpacing(0f, dp(3).toFloat())
+            setLineSpacing(dp(4).toFloat(), 1.15f)
         }
         summaryCard.addView(summaryBody)
         geoLine = tv("", 12f, pal.dim).apply { setPadding(0, dp(8), 0, 0) }

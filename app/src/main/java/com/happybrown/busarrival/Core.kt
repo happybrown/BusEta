@@ -684,6 +684,53 @@ object StopSelector {
     }
 }
 
+// ───────────────────────────── 백그라운드 위치 조회 최소화 ─────────────────────────────
+
+/**
+ * 백그라운드 작업(AlertWorker)이 위치(LocationManager)를 꼭 필요할 때만 조회하도록 돕는 순수 판단.
+ * 안드로이드 클래스에 기대지 않아 JVM 단위 테스트로 그대로 검증한다.
+ */
+object LocationGate {
+    /**
+     * 이 설정에 대해 지금 '정류장 반경 밖' 판정이 필요한지.
+     * 위치 기반 차단이 켜져 있고 · 설정이 켜져 있고 · 공휴일 휴식이 아니고 ·
+     * 오늘 쉬지 않았고 · 정류장 좌표가 유효하고 · 지금이 알림 시간대 안일 때만 true.
+     * 하나라도 아니면 이번 주기에 위치를 물어보지 않는다.
+     */
+    fun needsRadiusCheck(
+        locationOff: Boolean,
+        holidayRest: Boolean,
+        restingToday: Boolean,
+        s: BusSetting,
+        dayOfWeek: Int,
+        minuteOfDay: Int
+    ): Boolean {
+        if (!locationOff || !s.enabled || holidayRest || restingToday) return false
+        if (s.stationLat == 0.0 || s.stationLng == 0.0) return false
+        return ScheduleLogic.isInWindow(s.days, s.startMin, s.endMin, dayOfWeek, minuteOfDay)
+    }
+}
+
+/**
+ * 필요할 때 한 번만 값을 구하는 지연 로더.
+ * AlertWorker 가 한 주기 안에서 위치(LocationManager) 조회를 최대 한 번만 하도록 감싼다.
+ */
+class LazyLoc(private val fetch: () -> Pair<Double, Double>?) {
+    private var loaded = false
+    private var value: Pair<Double, Double>? = null
+
+    /** 이미 불러왔을 때만 값. 아직 안 불러왔으면 조회를 유발하지 않고 null */
+    val loadedValue: Pair<Double, Double>? get() = if (loaded) value else null
+
+    fun get(): Pair<Double, Double>? {
+        if (!loaded) {
+            value = fetch()
+            loaded = true
+        }
+        return value
+    }
+}
+
 // ───────────────────────────── 백업 JSON ─────────────────────────────
 
 object BackupCodec {

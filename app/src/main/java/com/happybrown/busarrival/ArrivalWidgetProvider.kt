@@ -166,7 +166,8 @@ object WidgetUpdater {
         val app = ctx.applicationContext
         val p = Prefs(app)
         val settings = p.loadSettings()
-        val s = pickNow(p, settings, Loc.last(app, p))
+        // 위젯 갱신은 백그라운드에서 돌므로 LocationManager 를 부르지 않고 저장해 둔 위치만 쓴다
+        val s = pickNow(p, settings, Loc.cached(p))
         val now = System.currentTimeMillis()
         val prev = p.widgetSnapshot()
         if (s == null) {
@@ -205,7 +206,8 @@ object WidgetUpdater {
         val app = ctx.applicationContext
         if (!hasWidgets(app)) return
         val settings = p.loadSettings()
-        val s = pickNow(p, settings, loc ?: Loc.last(app, p))
+        // AlertWorker 가 이미 조회한 위치가 있으면 그대로 쓰고, 없으면 저장해 둔 위치만 쓴다
+        val s = pickNow(p, settings, loc ?: Loc.cached(p))
         val now = System.currentTimeMillis()
         val prev = p.widgetSnapshot()
         if (s == null) {
