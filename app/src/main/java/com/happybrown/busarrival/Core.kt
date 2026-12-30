@@ -71,6 +71,58 @@ object EtaLogic {
     fun stopsLabel(locationNo: Int): String? = if (locationNo > 0) "${locationNo}정류장 전" else null
 }
 
+// ───────────────────────────── 빈좌석 긴급도 ─────────────────────────────
+
+/**
+ * 탈 버스의 남은 좌석 상태. 경기버스정보가 값을 주지 않거나 -1 이면 UNKNOWN.
+ * 0석은 아예 못 타므로 가장 강한 경고, 1~5석은 서둘러야 하는 상태, 6석 이상은 여유.
+ */
+enum class SeatUrgency { FULL, LOW, AVAILABLE, UNKNOWN }
+
+object SeatLogic {
+    /** 이 값 이하로 남으면 '거의 찼음' */
+    const val LOW_MAX = 5
+
+    fun urgency(remainSeat: Int): SeatUrgency = when {
+        remainSeat < 0 -> SeatUrgency.UNKNOWN
+        remainSeat == 0 -> SeatUrgency.FULL
+        remainSeat <= LOW_MAX -> SeatUrgency.LOW
+        else -> SeatUrgency.AVAILABLE
+    }
+
+    /** 도착 카드·위젯의 큰 좌석 배지 문구. 정보가 없으면 null */
+    fun badgeLabel(remainSeat: Int): String? = when (urgency(remainSeat)) {
+        SeatUrgency.FULL -> "만석 · 0석"
+        SeatUrgency.LOW -> "${remainSeat}석 남음"
+        SeatUrgency.AVAILABLE -> "여유 ${remainSeat}석"
+        SeatUrgency.UNKNOWN -> null
+    }
+
+    /** 알림 제목에 붙는 짧은 문구: "만석(0석)" / "3석 남음" / "여유 14석" */
+    fun notificationLabel(remainSeat: Int): String? = when (urgency(remainSeat)) {
+        SeatUrgency.FULL -> "만석(0석)"
+        SeatUrgency.LOW -> "${remainSeat}석 남음"
+        SeatUrgency.AVAILABLE -> "여유 ${remainSeat}석"
+        SeatUrgency.UNKNOWN -> null
+    }
+
+    /** 알림 본문에 들어가는 좌석 안내 */
+    fun detailLabel(remainSeat: Int): String? = when (urgency(remainSeat)) {
+        SeatUrgency.FULL -> "만석 · 0석 · 탑승 불가 주의"
+        SeatUrgency.LOW -> "${remainSeat}석 남음 · 서둘러요"
+        SeatUrgency.AVAILABLE -> "여유 ${remainSeat}석"
+        SeatUrgency.UNKNOWN -> null
+    }
+
+    /** 만석·거의 참일 때 카드 아래에 덧붙이는 한 줄 안내 */
+    fun hint(remainSeat: Int): String? = when (urgency(remainSeat)) {
+        SeatUrgency.FULL -> "만석이에요 · 다음 버스를 확인하세요"
+        SeatUrgency.LOW -> "빈자리 ${remainSeat}석 · 서둘러 탑승하세요"
+        SeatUrgency.AVAILABLE -> null
+        SeatUrgency.UNKNOWN -> null
+    }
+}
+
 // ───────────────────────────── 노선 유형 배지 ─────────────────────────────
 
 enum class RouteCategory(val label: String) { WIDE("광역"), DIRECT("직행"), CITY("시내"), VILLAGE("마을") }
@@ -91,6 +143,30 @@ object RouteTypes {
     }
 
     fun label(routeTypeCd: String): String? = category(routeTypeCd)?.label
+}
+
+// ───────────────────────────── 노선색 버스 워터마크 ─────────────────────────────
+
+/** 카드 뒤에 깔 실루엣 종류: 광역·직행은 고속형 코치, 시내·마을·기타는 시내버스 */
+enum class BusWatermark { COACH, CITY }
+
+data class RouteWatermark(val color: Int, val silhouette: BusWatermark)
+
+object RouteVisuals {
+    val RED_WIDE = 0xFFDC2626.toInt()
+    val RED_DIRECT = 0xFFEF4444.toInt()
+    val TEAL_CITY = 0xFF0EA5A4.toInt()
+    val AMBER_VILLAGE = 0xFFF59E0B.toInt()
+    val BLUE_NEUTRAL = 0xFF0A7AFF.toInt()
+
+    /** 실제 routeTypeCd 로 노선색·버스 실루엣을 고른다. 모르는 유형은 바다빛 파랑 시내버스 */
+    fun watermark(routeTypeCd: String): RouteWatermark = when (RouteTypes.category(routeTypeCd)) {
+        RouteCategory.WIDE -> RouteWatermark(RED_WIDE, BusWatermark.COACH)
+        RouteCategory.DIRECT -> RouteWatermark(RED_DIRECT, BusWatermark.COACH)
+        RouteCategory.CITY -> RouteWatermark(TEAL_CITY, BusWatermark.CITY)
+        RouteCategory.VILLAGE -> RouteWatermark(AMBER_VILLAGE, BusWatermark.CITY)
+        null -> RouteWatermark(BLUE_NEUTRAL, BusWatermark.CITY)
+    }
 }
 
 // ───────────────────────────── 요일·운행 시간대 ─────────────────────────────

@@ -43,6 +43,8 @@ class MainActivity : StyledActivity() {
     private lateinit var heroBig: TextView
     private lateinit var heroUnit: TextView
     private lateinit var heroUrgency: TextView
+    private lateinit var heroSeat: TextView
+    private lateinit var heroSeatHint: TextView
     private lateinit var heroSub: TextView
     private lateinit var heroMeta: TextView
     private lateinit var heroAsOf: TextView
@@ -145,10 +147,19 @@ class MainActivity : StyledActivity() {
         heroBadge = pill("광역", argb(0.22f, pal.heroAccent), pal.heroAccent, size = 11.5f, hPad = 8, vPad = 4).apply {
             visibility = View.GONE
         }
-        heroDirection = tv("", 13f, pal.heroSub)
+        heroDirection = tv("", 13f, pal.heroSub).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        heroUrgency = pill("여유", pal.heroGlass, pal.heroText, size = 12.5f, hPad = 12, vPad = 7).apply {
+            visibility = View.GONE
+        }
         routeRow.addView(heroRoute)
         routeRow.addView(heroBadge, lpWrap(start = 8))
-        routeRow.addView(heroDirection, lpWrap(start = 8))
+        routeRow.addView(heroDirection, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(8); marginEnd = dp(8)
+        })
+        routeRow.addView(heroUrgency)
         hero.addView(routeRow)
 
         val bigRow = LinearLayout(this).apply {
@@ -158,16 +169,23 @@ class MainActivity : StyledActivity() {
         }
         heroBig = tv("—", 74f, pal.heroText, true, tnum = true)
         heroUnit = tv("", 22f, pal.heroText, true)
-        heroUrgency = pill("여유", pal.heroGlass, pal.heroText, size = 12.5f, hPad = 12, vPad = 7).apply {
+        heroSeat = pill("좌석 정보 없음", pal.heroGlass, pal.heroSub, size = 18f, hPad = 14, vPad = 11).apply {
             visibility = View.GONE
+            fontFeatureSettings = "tnum"
         }
         bigRow.addView(heroBig)
         bigRow.addView(heroUnit, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = dp(6) })
         bigRow.addView(TextView(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
-        bigRow.addView(heroUrgency)
+        bigRow.addView(heroSeat)
         hero.addView(bigRow)
+
+        heroSeatHint = tv("", 13f, pal.heroText, true).apply {
+            setPadding(0, dp(7), 0, 0)
+            visibility = View.GONE
+        }
+        hero.addView(heroSeatHint)
 
         heroSub = tv("", 13.5f, pal.heroSub).apply { setPadding(0, dp(2), 0, 0) }
         hero.addView(heroSub)
@@ -696,6 +714,8 @@ class MainActivity : StyledActivity() {
         heroBig.text = "—"
         heroUnit.text = ""
         heroUrgency.visibility = View.GONE
+        heroSeat.visibility = View.GONE
+        heroSeatHint.visibility = View.GONE
         heroSub.text = "아래 '정류장 추가'로 노선과 정류장을 골라 주세요"
         heroMeta.text = ""
         heroAsOf.text = ""
@@ -703,6 +723,33 @@ class MainActivity : StyledActivity() {
         banner.visibility = View.GONE
         nextWrap.visibility = View.GONE
         errorCard.visibility = View.GONE
+        applyHeroBackground("")
+    }
+
+    /** 도착판 배경에 노선색 반투명 버스 실루엣을 깐다 */
+    private fun applyHeroBackground(routeTypeCd: String) {
+        val wm = RouteVisuals.watermark(routeTypeCd)
+        val base = gradient(
+            pal.heroFrom, pal.heroTo, 28f, GradientDrawable.Orientation.TL_BR,
+            strokeColor = argb(0.34f, wm.color)
+        )
+        hero.background = arrivalCardBackground(
+            base, routeTypeCd, 28f,
+            washAlpha = 0.12f, markAlpha = 0.18f,
+            markWidthDp = 132, markHeightDp = 80, insetEndDp = 8, insetBottomDp = 2
+        )
+    }
+
+    /** 다다음 버스 카드 배경에 같은 노선색 반투명 버스 실루엣을 깐다 */
+    private fun applyNextBackground(routeTypeCd: String) {
+        val wm = RouteVisuals.watermark(routeTypeCd)
+        val base = rounded(pal.surface, 22f, argb(if (pal.isDark) 0.34f else 0.26f, wm.color))
+        nextBody.background = arrivalCardBackground(
+            base, routeTypeCd, 22f,
+            washAlpha = if (pal.isDark) 0.10f else 0.06f,
+            markAlpha = if (pal.isDark) 0.16f else 0.10f,
+            markWidthDp = 104, markHeightDp = 62, insetEndDp = 10, insetBottomDp = 4
+        )
     }
 
     private fun refreshArrival(manual: Boolean) {
@@ -772,9 +819,12 @@ class MainActivity : StyledActivity() {
                         heroBig.text = "—"
                         heroUnit.text = ""
                         heroUrgency.visibility = View.GONE
+                        heroSeat.visibility = View.GONE
+                        heroSeatHint.visibility = View.GONE
                         heroSub.text = "도착 정보를 불러오지 못했어요"
                         heroMeta.text = "인터넷 연결을 확인하고 다시 시도해 주세요"
                         nextWrap.visibility = View.GONE
+                        applyHeroBackground(setting.routeTypeCd)
                     }
                 }
             }
@@ -783,6 +833,7 @@ class MainActivity : StyledActivity() {
 
     private fun renderLoading() {
         val s = heroSetting ?: return
+        applyHeroBackground(s.routeTypeCd)
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(s.routeTypeCd)
@@ -794,6 +845,8 @@ class MainActivity : StyledActivity() {
         heroBig.text = "…"
         heroUnit.text = ""
         heroUrgency.visibility = View.GONE
+        heroSeat.visibility = View.GONE
+        heroSeatHint.visibility = View.GONE
         heroSub.text = "도착 정보를 불러오는 중…"
         heroMeta.text = ""
         nextWrap.visibility = View.GONE
@@ -831,9 +884,12 @@ class MainActivity : StyledActivity() {
     private fun renderArrival() {
         val s = heroSetting ?: return
         val a = arrival
+        val routeType = a?.routeTypeCd?.ifEmpty { null } ?: s.routeTypeCd
+        applyHeroBackground(routeType)
+        applyNextBackground(routeType)
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
-        val cat = RouteTypes.label(a?.routeTypeCd?.ifEmpty { null } ?: s.routeTypeCd)
+        val cat = RouteTypes.label(routeType)
         if (cat != null) {
             heroBadge.visibility = View.VISIBLE
             heroBadge.text = cat
@@ -845,6 +901,8 @@ class MainActivity : StyledActivity() {
             heroBig.text = "—"
             heroUnit.text = ""
             heroUrgency.visibility = View.GONE
+            heroSeat.visibility = View.GONE
+            heroSeatHint.visibility = View.GONE
             heroSub.text = "지금은 이 노선 도착 정보가 없어요"
             heroMeta.text = "운행 시간이 아닐 수 있어요"
             nextWrap.visibility = View.GONE
@@ -866,6 +924,28 @@ class MainActivity : StyledActivity() {
         heroUrgency.background = rounded(ubg, 999f)
         heroUrgency.setTextColor(ufg)
 
+        // 빈좌석 수: 도착 시간 옆의 큰 배지로 강조 (0석 만석은 강한 경고색)
+        val seat = a.remainSeat1
+        val seatUrgency = SeatLogic.urgency(seat)
+        heroSeat.visibility = View.VISIBLE
+        styleSeatBadge(heroSeat, seat, onHero = true)
+        heroSeat.setTextSize(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            if (seatUrgency == SeatUrgency.UNKNOWN) 13.5f else 18f
+        )
+        val seatHint = SeatLogic.hint(seat)
+        if (seatHint != null) {
+            heroSeatHint.visibility = View.VISIBLE
+            heroSeatHint.text = seatHint
+            heroSeatHint.setTextColor(when (seatUrgency) {
+                SeatUrgency.FULL -> 0xFFFECACA.toInt()
+                SeatUrgency.LOW -> 0xFFFDE68A.toInt()
+                else -> pal.heroText
+            })
+        } else {
+            heroSeatHint.visibility = View.GONE
+        }
+
         val nowCal = Calendar.getInstance()
         val etaClock = EtaLogic.etaClock(nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE), t)
         heroSub.text = listOfNotNull(
@@ -874,8 +954,6 @@ class MainActivity : StyledActivity() {
             if (t > 0) "예상 도착 $etaClock" else "지금 도착 예정"
         ).joinToString(" · ").ifEmpty { "위치 정보 없음" }
         heroMeta.text = listOfNotNull(
-            a.plateNo1.ifEmpty { null },
-            EtaLogic.seatLabel(a.remainSeat1),
             if (a.endBus1) "막차" else null,
             if (a.firstTime.isNotEmpty() && a.lastTime.isNotEmpty()) "첫차 ${a.firstTime} · 막차 ${a.lastTime}" else null
         ).joinToString(" · ")
@@ -893,16 +971,11 @@ class MainActivity : StyledActivity() {
                 EtaLogic.stopsLabel(a.locationNo2),
                 a.stationNm2.ifEmpty { null }
             ).joinToString(" · ").ifEmpty { "위치 정보 없음" }, 12.5f, pal.dim).apply { setPadding(0, dp(3), 0, 0) })
-            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val right = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.END
-            }
-            if (a.plateNo2.isNotEmpty()) right.addView(tv(a.plateNo2, 13f, pal.text, true))
-            EtaLogic.seatLabel(a.remainSeat2)?.let {
-                right.addView(tv(it, 12.5f, pal.dim).apply { setPadding(0, dp(3), 0, 0) })
-            }
-            row.addView(right)
+            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            })
+            // 다다음 버스도 차량번호 없이 빈좌석 수를 같은 색 배지로 크게 보여 준다
+            row.addView(seatChip(a.remainSeat2, size = 15f, hPad = 13, vPad = 9))
             nextBody.addView(row)
         } else {
             nextWrap.visibility = View.GONE
@@ -925,6 +998,7 @@ class MainActivity : StyledActivity() {
 
     /** 정류장 반경 밖에 있을 때: 도착 정보 대신 위치 안내 */
     private fun renderFar(s: BusSetting, dist: Double, radius: Int) {
+        applyHeroBackground(s.routeTypeCd)
         heroStation.text = "📍 ${s.stationName}"
         heroRoute.text = "${s.routeNm}번"
         val cat = RouteTypes.label(s.routeTypeCd)
@@ -936,6 +1010,8 @@ class MainActivity : StyledActivity() {
         heroBig.text = "—"
         heroUnit.text = ""
         heroUrgency.visibility = View.GONE
+        heroSeat.visibility = View.GONE
+        heroSeatHint.visibility = View.GONE
         heroSub.text = "지금 정류장에서 ${fmtDist(dist)} 떨어져 있어요"
         heroMeta.text = "정류장 반경 ${fmtKm(radius)} 안에 들어오면 도착 정보를 보여드려요"
         heroAsOf.text = "위치 기준 · " + SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
