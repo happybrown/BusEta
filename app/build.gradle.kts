@@ -13,12 +13,13 @@ android {
     namespace = "com.happybrown.busarrival"
     compileSdk = 35
 
-    // APK 파일명: BusArrival-<versionName>-<buildType>.apk
+    // APK 파일명: BusEta-<versionName>-<buildType>.apk
     base {
-        archivesName.set("BusArrival-$appVersion")
+        archivesName.set("BusEta-$appVersion")
     }
 
     defaultConfig {
+        // 기존 설치(버스 도착 알림 v0.4.0)와 서명 키를 그대로 이어 쓰기 위해 유지한다.
         applicationId = "com.happybrown.busarrival"
         minSdk = 26
         targetSdk = 35
@@ -28,6 +29,7 @@ android {
 
     signingConfigs {
         // 비공개 서명 키는 GitHub Actions Secrets에서 받아 사용한다. 저장소에는 넣지 않는다.
+        // 환경변수 이름(BUSARRIVAL_KEYSTORE_*)은 기존 릴리스 서명과 이어지도록 그대로 둔다.
         val ksPath = System.getenv("BUSARRIVAL_KEYSTORE_FILE")
         val storePass = System.getenv("BUSARRIVAL_KEYSTORE_PASSWORD")
         val alias = System.getenv("BUSARRIVAL_KEY_ALIAS")
@@ -57,9 +59,19 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

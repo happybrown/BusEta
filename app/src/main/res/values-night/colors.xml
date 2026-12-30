@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="buseta_bg">#0D1117</color>
+    <color name="buseta_surface">#161B22</color>
+    <color name="buseta_text">#E8F0FA</color>
+    <color name="buseta_primary">#4DA3FF</color>
+    <color name="buseta_on_primary">#06121F</color>
+    <color name="buseta_amber">#FBBF24</color>
+    <color name="buseta_teal">#2DD4BF</color>
+    <color name="buseta_coral">#F87171</color>
+</resources>

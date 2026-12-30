@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">버스에타</string>
+    <string name="widget_label">버스에타 도착판</string>
+    <string name="widget_desc">고정한 정류장의 버스 도착 시간을 홈 화면에서 바로 봅니다</string>
+</resources>
