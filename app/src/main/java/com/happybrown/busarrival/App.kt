@@ -12,6 +12,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -21,71 +23,98 @@ import java.util.concurrent.TimeUnit
 class Prefs(context: Context) {
     private val sp: SharedPreferences = context.getSharedPreferences("bus_settings", Context.MODE_PRIVATE)
 
+    /** 알림 전체 켜기/끄기 */
     var enabled: Boolean
         get() = sp.getBoolean("enabled", true)
         set(v) { sp.edit().putBoolean("enabled", v).apply() }
 
-    var routeId: String
-        get() = sp.getString("routeId", "") ?: ""
-        set(v) { sp.edit().putString("routeId", v).apply() }
+    /** 정류장에서 2km 넘게 벗어나면 그날 알림을 끈다 */
+    var locationOff: Boolean
+        get() = sp.getBoolean("locationOff", true)
+        set(v) { sp.edit().putBoolean("locationOff", v).apply() }
 
-    var routeNm: String
-        get() = sp.getString("routeNm", "") ?: ""
-        set(v) { sp.edit().putString("routeNm", v).apply() }
+    /** 앱을 열었을 때 마지막으로 확인한 위치 (백그라운드에서도 쓰려고 저장해 둔다) */
+    var lastLat: Double
+        get() = sp.getFloat("lastLat", 0f).toDouble()
+        set(v) { sp.edit().putFloat("lastLat", v.toFloat()).apply() }
 
-    var stationId: String
-        get() = sp.getString("stationId", "") ?: ""
-        set(v) { sp.edit().putString("stationId", v).apply() }
+    var lastLng: Double
+        get() = sp.getFloat("lastLng", 0f).toDouble()
+        set(v) { sp.edit().putFloat("lastLng", v.toFloat()).apply() }
 
-    var stationName: String
-        get() = sp.getString("stationName", "") ?: ""
-        set(v) { sp.edit().putString("stationName", v).apply() }
+    var lastLocTime: Long
+        get() = sp.getLong("lastLocTime", 0L)
+        set(v) { sp.edit().putLong("lastLocTime", v).apply() }
 
-    var directionLabel: String
-        get() = sp.getString("directionLabel", "") ?: ""
-        set(v) { sp.edit().putString("directionLabel", v).apply() }
-
-    /** 분 단위 (06:00 = 360) */
-    var startMin: Int
-        get() = sp.getInt("startMin", 7 * 60)
-        set(v) { sp.edit().putInt("startMin", v).apply() }
-
-    var endMin: Int
-        get() = sp.getInt("endMin", 9 * 60)
-        set(v) { sp.edit().putInt("endMin", v).apply() }
-
-    /** 요일: Calendar.DAY_OF_WEEK 값(1=일 … 7=토)을 쉼표로. 기본 월~금 */
-    var days: String
-        get() = sp.getString("days", "2,3,4,5,6") ?: "2,3,4,5,6"
-        set(v) { sp.edit().putString("days", v).apply() }
-
-    /** 알림 기준(분). 30·20·15·10·5분 중 여러 개 고를 수 있다. 기본 20·15분. */
-    var alertMins: Set<Int>
-        get() = (sp.getString("alertMins", "20,15") ?: "20,15")
-            .split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.toSet()
-        set(v) { sp.edit().putString("alertMins", v.sortedDescending().joinToString(",")).apply() }
-
-    fun inWindow(cal: Calendar): Boolean {
-        val dow = cal.get(Calendar.DAY_OF_WEEK)
-        if (!days.split(",").contains(dow.toString())) return false
-        val m = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        return m in startMin until endMin
+    /** 여러 개 설정 목록 (JSON 배열) */
+    fun loadSettings(): MutableList<BusSetting> {
+        val raw = sp.getString("settings_v2", null)
+        if (raw != null) {
+            val out = ArrayList<BusSetting>()
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) out.add(BusSetting.fromJson(arr.getJSONObject(i)))
+            } catch (e: Exception) {
+                // 망가진 항목은 건너뛴다
+            }
+            return out
+        }
+        // 예전 한 개 설정에서 옮겨 온다
+        val out = ArrayList<BusSetting>()
+        val legacy = legacySetting()
+        if (legacy != null) {
+            out.add(legacy)
+            saveSettings(out)
+        }
+        return out
     }
 
-    // 같은 날 같은 버스에 같은 알림을 두 번 보내지 않기 위한 기록
-    var alertDate: String
-        get() = sp.getString("alertDate", "") ?: ""
-        set(v) { sp.edit().putString("alertDate", v).apply() }
+    fun saveSettings(list: List<BusSetting>) {
+        val arr = JSONArray()
+        for (s in list) arr.put(s.toJson())
+        sp.edit().putString("settings_v2", arr.toString()).apply()
+    }
 
-    var alertVeh: String
-        get() = sp.getString("alertVeh", "") ?: ""
-        set(v) { sp.edit().putString("alertVeh", v).apply() }
+    private fun legacySetting(): BusSetting? {
+        val sid = sp.getString("stationId", "") ?: ""
+        val rid = sp.getString("routeId", "") ?: ""
+        if (sid.isEmpty() || rid.isEmpty()) return null
+        return BusSetting(
+            id = BusSetting.newId(),
+            routeId = rid,
+            routeNm = sp.getString("routeNm", "") ?: "",
+            directionLabel = sp.getString("directionLabel", "") ?: "",
+            stationId = sid,
+            stationName = sp.getString("stationName", "") ?: "",
+            stationLat = 0.0,
+            stationLng = 0.0,
+            days = sp.getString("days", "2,3,4,5,6") ?: "2,3,4,5,6",
+            startMin = sp.getInt("startMin", 7 * 60),
+            endMin = sp.getInt("endMin", 9 * 60),
+            alertMins = (sp.getString("alertMins", "20,15") ?: "20,15")
+                .split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.toSet(),
+            enabled = true
+        )
+    }
 
-    /** 이 버스·이 날에 이미 보낸 알림 기준(분) */
-    var alertedMins: Set<Int>
-        get() = (sp.getString("alertedMins", "") ?: "")
-            .split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
-        set(v) { sp.edit().putString("alertedMins", v.joinToString(",")).apply() }
+    /** 설정 하나의 오늘 상태: date·veh·alerted(보낸 기준)·done(오늘 끔) */
+    fun stateOf(id: String): JSONObject {
+        val all = try { JSONObject(sp.getString("setting_state", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+        return all.optJSONObject(id) ?: JSONObject()
+    }
+
+    fun putState(id: String, o: JSONObject) {
+        val all = try { JSONObject(sp.getString("setting_state", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+        all.put(id, o)
+        sp.edit().putString("setting_state", all.toString()).apply()
+    }
+}
+
+fun inWindow(s: BusSetting, cal: Calendar): Boolean {
+    val dow = cal.get(Calendar.DAY_OF_WEEK)
+    if (!s.days.split(",").contains(dow.toString())) return false
+    val m = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+    return m in s.startMin until s.endMin
 }
 
 /** 알림 띄우기 */
@@ -101,14 +130,14 @@ object Notify {
         }
     }
 
-    fun alert(ctx: Context, p: Prefs, a: Arrival, threshold: Int = 0) {
+    fun alert(ctx: Context, s: BusSetting, a: Arrival, threshold: Int = 0) {
         ensureChannel(ctx)
         val eta = if (a.predictTime1 <= 0) "곧 도착" else "${a.predictTime1}분 후 도착"
-        val title = "${p.routeNm}번 버스 $eta"
+        val title = "${s.routeNm}번 버스 $eta"
         val text = buildString {
             if (threshold > 0) append("${threshold}분 전 알림 · ")
-            append(p.stationName)
-            if (p.directionLabel.isNotEmpty()) append(" · ").append(p.directionLabel)
+            append(s.stationName)
+            if (s.directionLabel.isNotEmpty()) append(" · ").append(s.directionLabel)
             if (a.stationNm1.isNotEmpty()) append(" · 지금 ").append(a.stationNm1)
             if (a.locationNo1 > 0) append(" (").append(a.locationNo1).append("정류장 전)")
             if (a.plateNo1.isNotEmpty()) append(" · ").append(a.plateNo1)
@@ -122,60 +151,104 @@ object Notify {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
-        (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(1, n)
+        (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(s.id.hashCode(), n)
     }
 
     /** 고른 기준(예: 20·15·10분)을 새로 넘었으면 알림을 띄운다 */
-    fun maybeAlert(ctx: Context, p: Prefs, a: Arrival, now: Calendar): Boolean {
+    fun maybeAlert(ctx: Context, p: Prefs, s: BusSetting, a: Arrival, now: Calendar): Boolean {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(now.time)
-        if (p.alertDate != date || p.alertVeh != a.vehId1) {
-            p.alertDate = date
-            p.alertVeh = a.vehId1
-            p.alertedMins = emptySet()
+        val st = p.stateOf(s.id)
+        if (st.optString("date") != date || st.optString("veh") != a.vehId1) {
+            st.put("date", date)
+            st.put("veh", a.vehId1)
+            st.put("alerted", "")
+        }
+        if (st.optString("done") == date) {
+            p.putState(s.id, st)
+            return false
         }
         val t = a.predictTime1
-        if (t < 0) return false
-        val mins = p.alertMins
-        if (mins.isEmpty()) return false
-        val alerted = p.alertedMins
+        if (t < 0) {
+            p.putState(s.id, st)
+            return false
+        }
+        val mins = s.alertMins
+        if (mins.isEmpty()) {
+            p.putState(s.id, st)
+            return false
+        }
+        val alerted = st.optString("alerted", "").split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
         val crossed = mins.filter { it >= t }
         val fresh = crossed.filter { it !in alerted }
-        if (fresh.isEmpty()) return false
+        if (fresh.isEmpty()) {
+            p.putState(s.id, st)
+            return false
+        }
         // 여러 기준을 한 번에 넘었으면 가장 임박한 기준으로 한 번만 알린다
         val chosen = fresh.min()
-        p.alertedMins = alerted + crossed
-        alert(ctx, p, a, chosen)
+        st.put("alerted", (alerted + crossed).joinToString(","))
+        p.putState(s.id, st)
+        alert(ctx, s, a, chosen)
         return true
     }
 }
 
-/** 출퇴근 시간대에만 도착 정보를 확인하는 백그라운드 작업 */
+/** 출퇴근 시간대에만 도착 정보를 확인하는 백그라운드 작업 (설정 여러 개를 차례로 본다) */
 class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val p = Prefs(applicationContext)
-        if (!p.enabled || p.routeId.isEmpty() || p.stationId.isEmpty()) return Result.success()
-
+        if (!p.enabled) return Result.success()
         val now = Calendar.getInstance()
-        if (!p.inWindow(now)) return Result.success()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(now.time)
+        val settings = p.loadSettings()
+        val loc = if (p.locationOff) Loc.last(applicationContext, p) else null
+        val cache = HashMap<String, List<Arrival>?>()
 
-        val arrival = try {
-            Gbis.arrivals(p.stationId).firstOrNull { it.routeId == p.routeId }
-        } catch (e: Exception) {
-            return Result.retry()
-        } ?: return Result.success()
+        var anyActive = false
+        var fast = false
 
-        Notify.maybeAlert(applicationContext, p, arrival, now)
+        for (s in settings) {
+            if (!s.enabled) continue
+            if (!inWindow(s, now)) continue
+            anyActive = true
 
-        // 버스가 가까우면 1분 뒤, 아니면 3분 뒤에 다시 본다 (출퇴근 시간대 동안만 이어짐)
-        val near = (p.alertMins.maxOrNull() ?: 20) + 5
-        val delayMin = if (arrival.predictTime1 in 1..near) 1L else 3L
-        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-            "fast",
-            ExistingWorkPolicy.REPLACE,
-            OneTimeWorkRequestBuilder<AlertWorker>()
-                .setInitialDelay(delayMin, TimeUnit.MINUTES)
-                .build()
-        )
+            val list = cache.getOrPut(s.stationId) {
+                try { Gbis.arrivals(s.stationId) } catch (e: Exception) { null }
+            }
+            if (list == null) {
+                fast = true
+                continue
+            }
+            val arrival = list.firstOrNull { it.routeId == s.routeId } ?: continue
+
+            // 정류장에서 2km 넘게 벗어났으면 그날은 이 설정의 알림을 끈다
+            if (p.locationOff && loc != null && s.stationLat != 0.0 && s.stationLng != 0.0) {
+                val st = p.stateOf(s.id)
+                if (st.optString("done") == today) continue
+                val dist = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
+                if (dist > 2000.0) {
+                    st.put("done", today)
+                    p.putState(s.id, st)
+                    continue
+                }
+            }
+
+            Notify.maybeAlert(applicationContext, p, s, arrival, now)
+
+            val near = (s.alertMins.maxOrNull() ?: 20) + 5
+            if (arrival.predictTime1 in 1..near) fast = true
+        }
+
+        // 시간대 안에 설정이 있으면 가까우면 1분 뒤, 아니면 3분 뒤에 다시 본다
+        if (anyActive) {
+            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                "fast",
+                ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<AlertWorker>()
+                    .setInitialDelay(if (fast) 1L else 3L, TimeUnit.MINUTES)
+                    .build()
+            )
+        }
         return Result.success()
     }
 
