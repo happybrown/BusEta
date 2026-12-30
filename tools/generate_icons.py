@@ -1,21 +1,33 @@
 #!/usr/bin/env python3
 """BusEta (버스에타) launcher icon generator.
 
-Source art: downloads/bus_alert_icons/bus04_alert_03_amber_bell.png (Option 3).
+Source art: downloads/bus_alert_icons/bus04_bell_v2_01_deep_amber.png (v0.5.1,
+enlarged deep-amber glass bell). Override with env BUSETA_ICON_SRC / argv[1].
 Produces adaptive icon foreground art (432x432, safe-zone fitted, edge-clamped
-seamless gradient padding), legacy mipmap PNGs, a color resource snippet and a
-preview sheet. Pure Pillow + NumPy.
+seamless gradient padding), legacy mipmap PNGs, updates
+@color/ic_launcher_background in values/colors.xml, and writes a preview sheet.
+Pure Pillow + NumPy.
 """
-import os, sys, math
+import os, sys, math, re
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 WORKSPACE = os.path.dirname(REPO)
-SRC = os.path.join(WORKSPACE, "downloads/bus_alert_icons/bus04_alert_03_amber_bell.png")
+SRC = os.environ.get(
+    "BUSETA_ICON_SRC",
+    os.path.join(WORKSPACE, "downloads/bus_alert_icons/bus04_bell_v2_01_deep_amber.png"),
+)
 RES = os.path.join(REPO, "app/src/main/res")
-PREVIEW = os.path.join(WORKSPACE, "downloads/bus_alert_icons/preview_bus04_alert_03_adaptive.png")
+PREVIEW = os.environ.get(
+    "BUSETA_ICON_PREVIEW",
+    os.path.join(WORKSPACE, "downloads/bus_alert_icons/preview_bus04_bell_v2_01_adaptive.png"),
+)
+TITLE = os.environ.get(
+    "BUSETA_ICON_TITLE",
+    "버스에타 (BusEta) 런처 아이콘 — v0.5.1 · 딥 앰버 큰 유리 종 (deep-amber bell)",
+)
 
 CANVAS = 432          # adaptive foreground layer px (108dp @ xxxhdpi)
 SAFE_R = 124          # safe circle radius inside fg canvas (66dp safe = 132px, keep 8px margin)
@@ -142,6 +154,7 @@ def main():
     bg = ring.mean(axis=0)
     bg_hex = "#%02X%02X%02X" % tuple(int(round(v)) for v in bg)
     print("launcher bg", bg_hex, bg.round(1))
+    update_colors_xml(bg_hex)
 
     # ── legacy full-bleed art (content bigger for standalone PNG icons) ──
     legacy = render_layer(arr, (cx, cy), rad, 864, LEGACY_R * 2, )
@@ -185,6 +198,24 @@ def main():
 
     # ── preview sheet ──
     make_preview(fg_img, bg_hex, legacy_img)
+
+
+def update_colors_xml(bg_hex):
+    """Match @color/ic_launcher_background in values/colors.xml to the art's outer gradient."""
+    path = os.path.join(RES, "values/colors.xml")
+    with open(path, encoding="utf-8") as f:
+        xml = f.read()
+    new = re.sub(
+        r'(<color name="ic_launcher_background">)#[0-9A-Fa-f]{6}(</color>)',
+        rf"\g<1>{bg_hex}\g<2>",
+        xml,
+    )
+    if new != xml:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new)
+        print("colors.xml ic_launcher_background ->", bg_hex)
+    else:
+        print("colors.xml ic_launcher_background already", bg_hex)
 
 
 def make_preview(fg_img, bg_hex, legacy_img):
@@ -232,7 +263,7 @@ def make_preview(fg_img, bg_hex, legacy_img):
                 x += s + 24
             d.text((x + 12, y + 30), f"{label}: 96 / 72 / 48 px", font=F_SMALL, fill="#344054" if not dark else "#C0CCDA")
 
-    d.text((60, 26), "버스에타 (BusEta) 런처 아이콘 — 옵션 3 · amber-bell glass express bus", font=F_TITLE, fill="#101828")
+    d.text((60, 26), TITLE, font=F_TITLE, fill="#101828")
     # legacy full-bleed icons strip
     y = 806
     x = 60
@@ -258,4 +289,8 @@ def make_preview(fg_img, bg_hex, legacy_img):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        SRC = sys.argv[1]
+    if len(sys.argv) > 2:
+        PREVIEW = sys.argv[2]
     main()
