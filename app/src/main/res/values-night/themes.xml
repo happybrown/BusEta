@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BusEta" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/buseta_primary</item>
+        <item name="colorOnPrimary">@color/buseta_on_primary</item>
+        <item name="colorSecondary">@color/buseta_teal</item>
+        <item name="colorSurface">@color/buseta_surface</item>
+        <item name="android:colorBackground">@color/buseta_bg</item>
+        <item name="android:windowBackground">@color/buseta_bg</item>
+        <item name="android:textColorPrimary">@color/buseta_text</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

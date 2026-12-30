@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BusEta</string>
+    <string name="widget_label">BusEta board</string>
+    <string name="widget_desc">See the next bus arrival for your pinned stop right on the home screen</string>
+</resources>
