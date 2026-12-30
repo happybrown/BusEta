@@ -98,6 +98,16 @@ object WidgetUpdater {
         updateAllWidgets(ctx)
     }
 
+    /** 위젯 카드 뒤에 깔 노선색 반투명 버스 실루엣 */
+    private fun widgetWatermarkRes(routeTypeCd: String): Int = when (RouteVisuals.watermark(routeTypeCd).silhouette) {
+        BusWatermark.COACH -> R.drawable.widget_wm_red
+        BusWatermark.CITY -> when (RouteTypes.category(routeTypeCd)) {
+            RouteCategory.CITY -> R.drawable.widget_wm_teal
+            RouteCategory.VILLAGE -> R.drawable.widget_wm_amber
+            else -> R.drawable.widget_wm_blue
+        }
+    }
+
     fun buildViews(ctx: Context, p: Prefs): RemoteViews {
         val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -129,7 +139,13 @@ object WidgetUpdater {
             rv.setTextViewText(R.id.widget_meta, "탭하면 앱이 열려요")
             rv.setTextViewText(R.id.widget_updated, "")
             rv.setViewVisibility(R.id.widget_type, View.GONE)
+            rv.setViewVisibility(R.id.widget_seat, View.GONE)
+            rv.setViewVisibility(R.id.widget_watermark, View.GONE)
         } else {
+            // 노선색 반투명 버스 실루엣을 카드 뒤에 깐다
+            rv.setViewVisibility(R.id.widget_watermark, View.VISIBLE)
+            rv.setImageViewResource(R.id.widget_watermark, widgetWatermarkRes(snap.routeTypeCd))
+
             rv.setTextViewText(R.id.widget_route, (if (snap.routeNm.isEmpty()) "노선" else snap.routeNm) + "번")
             val cat = RouteTypes.label(snap.routeTypeCd)
             if (cat != null) {
@@ -143,13 +159,39 @@ object WidgetUpdater {
                 val meta = listOfNotNull(
                     EtaLogic.stopsLabel(snap.locationNo1),
                     snap.stationNm1.takeIf { it.isNotEmpty() }?.let { "지금 $it" },
-                    EtaLogic.seatLabel(snap.remainSeat1),
                     if (snap.nextMin2 > 0) "다음 ${snap.nextMin2}분" else null
                 ).joinToString(" · ")
                 rv.setTextViewText(R.id.widget_meta, meta.ifEmpty { "실시간 도착 정보" })
+
+                // 빈좌석 수를 도착 시간 바로 아래의 색 배지로 크게 보여 준다
+                val seatUrgency = SeatLogic.urgency(snap.remainSeat1)
+                rv.setViewVisibility(R.id.widget_seat, View.VISIBLE)
+                rv.setTextViewText(R.id.widget_seat, SeatLogic.badgeLabel(snap.remainSeat1) ?: "좌석 정보 없음")
+                when (seatUrgency) {
+                    SeatUrgency.FULL -> {
+                        rv.setInt(R.id.widget_seat, "setBackgroundResource", R.drawable.widget_seat_full)
+                        rv.setTextColor(R.id.widget_seat, 0xFFFFFFFF.toInt())
+                    }
+                    SeatUrgency.LOW -> {
+                        rv.setInt(R.id.widget_seat, "setBackgroundResource", R.drawable.widget_seat_low)
+                        rv.setTextColor(R.id.widget_seat, 0xFF201500.toInt())
+                    }
+                    SeatUrgency.AVAILABLE -> {
+                        rv.setInt(R.id.widget_seat, "setBackgroundResource", R.drawable.widget_seat_ok)
+                        rv.setTextColor(R.id.widget_seat, 0xFF04211F.toInt())
+                    }
+                    SeatUrgency.UNKNOWN -> {
+                        rv.setInt(
+                            R.id.widget_seat, "setBackgroundResource",
+                            if (night) R.drawable.widget_chip_dark else R.drawable.widget_chip_light
+                        )
+                        rv.setTextColor(R.id.widget_seat, sub)
+                    }
+                }
             } else {
                 rv.setTextViewText(R.id.widget_eta, "—")
                 rv.setTextViewText(R.id.widget_meta, snap.error.ifEmpty { "도착 정보를 불러오지 못했어요" })
+                rv.setViewVisibility(R.id.widget_seat, View.GONE)
             }
             val dir = if (snap.directionLabel.isNotEmpty()) " · ${snap.directionLabel}" else ""
             rv.setTextViewText(R.id.widget_station, "📍 ${snap.stationName}$dir")

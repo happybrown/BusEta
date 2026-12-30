@@ -264,18 +264,27 @@ object Notify {
         oneOff: Boolean = false
     ) {
         ensureChannels(ctx)
-        val eta = EtaLogic.summary(a.predictTime1)
-        val title = if (oneOff) "🔔 1회 알림 · ${s.routeNm}번 버스 $eta" else "${s.routeNm}번 버스 $eta"
+        val etaShort = when {
+            a.predictTime1 < 0 -> null
+            a.predictTime1 <= 0 -> "곧 도착"
+            else -> "${a.predictTime1}분 후"
+        }
+        val seatTitle = SeatLogic.notificationLabel(a.remainSeat1)
+        val head = listOfNotNull(etaShort, seatTitle).joinToString(" · ")
+            .ifEmpty { EtaLogic.summary(a.predictTime1) }
+        val title = if (oneOff) "🔔 1회 알림 · ${s.routeNm}번 · $head" else "${s.routeNm}번 버스 · $head"
         val text = buildString {
             if (threshold > 0) append("${threshold}분 전 알림").append(if (oneOff) " (1회)" else "").append(" · ")
+            SeatLogic.detailLabel(a.remainSeat1)?.let { append(it).append(" · ") }
             append(s.stationName)
             if (s.directionLabel.isNotEmpty()) append(" · ").append(s.directionLabel)
             EtaLogic.stopsLabel(a.locationNo1)?.let { append(" · ").append(it) }
             if (a.stationNm1.isNotEmpty()) append(" · 지금 ").append(a.stationNm1)
-            EtaLogic.seatLabel(a.remainSeat1)?.let { append(" · ").append(it) }
-            if (a.plateNo1.isNotEmpty()) append(" · ").append(a.plateNo1)
             if (a.endBus1) append(" · 막차")
-            if (a.predictTime2 > 0) append(" · 다음 버스 ").append(a.predictTime2).append("분")
+            if (a.predictTime2 > 0) {
+                append(" · 다음 버스 ").append(a.predictTime2).append("분")
+                SeatLogic.notificationLabel(a.remainSeat2)?.let { append("(").append(it).append(")") }
+            }
         }
         val idBase = s.id.hashCode()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

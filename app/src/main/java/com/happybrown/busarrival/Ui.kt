@@ -4,7 +4,9 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatEditText
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -66,6 +69,16 @@ val DARK_PALETTE = Palette(
 
 fun argb(alpha: Float, color: Int): Int =
     (Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color)))
+
+/** 빈좌석 배지 색: 만석은 코랄 레드, 1~5석은 앰버 오렌지, 6석 이상은 에메랄드 틸 */
+data class SeatStyle(val bg: Int, val fg: Int)
+
+fun seatStyle(urgency: SeatUrgency, pal: Palette): SeatStyle = when (urgency) {
+    SeatUrgency.FULL -> SeatStyle(if (pal.isDark) 0xFFEF4444.toInt() else 0xFFDC2626.toInt(), 0xFFFFFFFF.toInt())
+    SeatUrgency.LOW -> SeatStyle(if (pal.isDark) 0xFFFBBF24.toInt() else 0xFFF59E0B.toInt(), 0xFF201500.toInt())
+    SeatUrgency.AVAILABLE -> SeatStyle(0xFF10B981.toInt(), 0xFF04211F.toInt())
+    SeatUrgency.UNKNOWN -> SeatStyle(pal.surface2, pal.dim)
+}
 
 /** 화면들이 함께 쓰는 공통 뼈대와 보기 도우미 */
 abstract class StyledActivity : AppCompatActivity() {
@@ -195,6 +208,65 @@ abstract class StyledActivity : AppCompatActivity() {
 
     protected fun softPill(label: String, soft: Int, softText: Int, size: Float = 13f, onClick: (() -> Unit)? = null): TextView =
         pill(label, soft, softText, size = size, hPad = 12, vPad = 8, onClick = onClick)
+
+    /** 빈좌석 배지 색·문구 적용. 정보가 없으면 차분한 '좌석 정보 없음' 알약 */
+    protected fun styleSeatBadge(view: TextView, remainSeat: Int, onHero: Boolean = false) {
+        val u = SeatLogic.urgency(remainSeat)
+        val label = SeatLogic.badgeLabel(remainSeat)
+        if (label == null) {
+            view.text = "좌석 정보 없음"
+            view.background = rounded(if (onHero) pal.heroGlass else pal.surface2, 999f, if (onHero) null else pal.border)
+            view.setTextColor(if (onHero) pal.heroSub else pal.dim)
+        } else {
+            val st = seatStyle(u, pal)
+            view.text = label
+            view.background = rounded(st.bg, 999f)
+            view.setTextColor(st.fg)
+        }
+    }
+
+    /** 카드(다다음 버스 등)에 쓰는 빈좌석 알약 */
+    protected fun seatChip(remainSeat: Int, size: Float = 14.5f, hPad: Int = 12, vPad: Int = 8): TextView {
+        val u = SeatLogic.urgency(remainSeat)
+        val label = SeatLogic.badgeLabel(remainSeat) ?: "좌석 정보 없음"
+        val st = seatStyle(u, pal)
+        return pill(
+            label, st.bg, st.fg,
+            size = if (u == SeatUrgency.UNKNOWN) minOf(size, 12f) else size,
+            hPad = hPad, vPad = vPad,
+            stroke = if (u == SeatUrgency.UNKNOWN) pal.border else null
+        ).apply { fontFeatureSettings = "tnum" }
+    }
+
+    /**
+     * 도착 카드 배경: 기본 배경 위에 노선색 은은한 워시와 오른쪽 아래 반투명 버스 실루엣을 깐다.
+     * 전경 글자·좌석 배지가 항상 또렷하도록 낮은 알파만 쓴다.
+     */
+    protected fun arrivalCardBackground(
+        base: Drawable,
+        routeTypeCd: String,
+        radiusDp: Float,
+        washAlpha: Float,
+        markAlpha: Float,
+        markWidthDp: Int,
+        markHeightDp: Int,
+        insetEndDp: Int,
+        insetBottomDp: Int
+    ): Drawable {
+        val wm = RouteVisuals.watermark(routeTypeCd)
+        val wash = GradientDrawable(
+            GradientDrawable.Orientation.RIGHT_LEFT,
+            intArrayOf(argb(washAlpha, wm.color), argb(0f, wm.color))
+        ).apply { cornerRadius = radiusDp * resources.displayMetrics.density }
+        val resId = if (wm.silhouette == BusWatermark.COACH) R.drawable.ic_bus_coach_watermark else R.drawable.ic_bus_city_watermark
+        val mark = ContextCompat.getDrawable(this, resId)!!.mutate().apply { setTint(argb(markAlpha, wm.color)) }
+        val ld = LayerDrawable(arrayOf(base, wash, mark))
+        ld.setLayerGravity(2, Gravity.END or Gravity.BOTTOM)
+        ld.setLayerWidth(2, dp(markWidthDp))
+        ld.setLayerHeight(2, dp(markHeightDp))
+        ld.setLayerInset(2, 0, 0, dp(insetEndDp), dp(insetBottomDp))
+        return ld
+    }
 
     protected fun routeBadge(routeTypeCd: String): TextView? {
         val cat = RouteTypes.category(routeTypeCd) ?: return null
