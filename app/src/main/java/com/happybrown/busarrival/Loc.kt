@@ -67,7 +67,7 @@ object Loc {
             val q = URLEncoder.encode(name, "UTF-8")
             val url = URL("https://nominatim.openstreetmap.org/search?q=$q&format=json&limit=1&countrycodes=kr")
             val conn = url.openConnection() as HttpURLConnection
-            conn.setRequestProperty("User-Agent", "BusArrival/0.3 (personal bus alert app)")
+            conn.setRequestProperty("User-Agent", "BusArrival/0.4 (personal bus alert app)")
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

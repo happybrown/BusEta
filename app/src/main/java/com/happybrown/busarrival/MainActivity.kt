@@ -49,10 +49,12 @@ class MainActivity : StyledActivity() {
     private var heroSetting: BusSetting? = null
     private var arrival: Arrival? = null
     private var asOfText: String = ""
+    private var myLoc: Pair<Double, Double>? = null
 
     private val autoRefresh = object : Runnable {
         override fun run() {
-            refreshArrival()
+            captureLocation()
+            reload()
             ui.postDelayed(this, 30000)
         }
     }
@@ -188,8 +190,8 @@ class MainActivity : StyledActivity() {
 
     override fun onResume() {
         super.onResume()
-        reload()
         captureLocation()
+        reload()
         ui.postDelayed(autoRefresh, 30000)
     }
 
@@ -246,9 +248,9 @@ class MainActivity : StyledActivity() {
                 val l = try { lm.getLastKnownLocation(prov) } catch (e: SecurityException) { null } ?: continue
                 if (best == null || l.time > best.time) best = l
             }
-            if (best != null) saveLocation(best)
+            if (best != null) saveLocation(best, false)
             val listener = object : LocationListener {
-                override fun onLocationChanged(location: Location) { saveLocation(location) }
+                override fun onLocationChanged(location: Location) { saveLocation(location, true) }
             }
             val prov = if (fine) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
             try {
@@ -261,17 +263,35 @@ class MainActivity : StyledActivity() {
         }
     }
 
-    private fun saveLocation(l: Location) {
+    private fun saveLocation(l: Location, notify: Boolean) {
         prefs.lastLat = l.latitude
         prefs.lastLng = l.longitude
         prefs.lastLocTime = l.time
+        myLoc = l.latitude to l.longitude
+        if (notify) ui.post { if (!isFinishing) reload() }
     }
+
+    /** 지금 위치에서 그 설정의 정류장까지 거리(m). 위치나 좌표를 모르면 null */
+    private fun distTo(s: BusSetting): Double? {
+        val loc = myLoc ?: return null
+        if (s.stationLat == 0.0 || s.stationLng == 0.0) return null
+        return Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
+    }
+
+    private fun fmtDist(m: Double): String =
+        if (m < 1000) "${Math.round(m)}m" else String.format(Locale.KOREA, "%.1fkm", m / 1000)
 
     // ───────── 목록 ─────────
 
     private fun reload() {
+        if (myLoc == null) myLoc = Loc.last(this, prefs)
         settings = prefs.loadSettings()
-        heroSetting = settings.firstOrNull { it.enabled } ?: settings.firstOrNull()
+        val enabled = settings.filter { it.enabled }
+        // 지금 위치에서 가장 가까운 설정을 도착판에 보여 준다
+        heroSetting = enabled
+            .mapNotNull { s -> distTo(s)?.let { s to it } }
+            .minByOrNull { it.second }?.first
+            ?: enabled.firstOrNull() ?: settings.firstOrNull()
         renderSettingsList()
         if (heroSetting == null) {
             arrival = null
@@ -318,6 +338,12 @@ class MainActivity : StyledActivity() {
             else s.alertMins.sortedDescending().joinToString("·") { "${it}분" } + " 전"
             c.addView(tv("${dayNames(s.days)} ${fmt(s.startMin)}~${fmt(s.endMin)} · $alertText", 13f, pal.dim)
                 .apply { setPadding(0, dp(6), 0, 0) })
+            distTo(s)?.let { d ->
+                val near = d <= 2000.0
+                val tail = if (near) " · 가까워요" else " · 2km 밖이라 알림을 쉬어요"
+                c.addView(tv("지금 위치에서 ${fmtDist(d)}$tail", 12f, if (near) pal.accent else pal.dim)
+                    .apply { setPadding(0, dp(3), 0, 0) })
+            }
             val btns = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(10), 0, 0)
@@ -376,6 +402,12 @@ class MainActivity : StyledActivity() {
         val s = heroSetting
         if (s == null || s.stationId.isEmpty()) {
             showPlaceholder()
+            return
+        }
+        val d = distTo(s)
+        if (d != null && d > 2000.0) {
+            arrival = null
+            renderFar(s, d)
             return
         }
         heroRefresh.text = "불러오는 중…"
@@ -467,7 +499,8 @@ class MainActivity : StyledActivity() {
     private fun updateBanner() {
         val s = heroSetting
         val t = arrival?.predictTime1 ?: -1
-        val hit = if (prefs.enabled && t >= 0 && s != null)
+        val far = s != null && (distTo(s) ?: 0.0) > 2000.0
+        val hit = if (prefs.enabled && t >= 0 && s != null && !far)
             s.alertMins.filter { it >= t }.minOrNull() else null
         if (hit != null) {
             banner.text = "⏰ ${hit}분 전이에요 — 나갈 준비하세요"
@@ -475,5 +508,22 @@ class MainActivity : StyledActivity() {
         } else {
             banner.visibility = View.GONE
         }
+    }
+
+    /** 정류장에서 2km 넘게 떨어져 있을 때: 도착 정보 대신 위치 안내 */
+    private fun renderFar(s: BusSetting, dist: Double) {
+        heroStation.text = "📍 ${s.stationName}"
+        heroRoute.text = buildString {
+            append(s.routeNm.ifEmpty { "노선" })
+            if (s.directionLabel.isNotEmpty()) append(" · ").append(s.directionLabel)
+        }
+        heroBig.text = "—"
+        heroUnit.text = ""
+        heroSub.text = "지금 정류장에서 ${fmtDist(dist)} 떨어져 있어요"
+        heroMeta.text = "정류장 2km 안에 들어오면 도착 정보를 보여드려요"
+        heroAsOf.text = "위치 기준 · " + SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+        heroRefresh.text = "새로고침"
+        banner.visibility = View.GONE
+        nextWrap.visibility = View.GONE
     }
 }
