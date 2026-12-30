@@ -55,6 +55,7 @@ object Loc {
     fun geocode(ctx: Context, name: String): Pair<Double, Double>? {
         try {
             if (Geocoder.isPresent()) {
+                @Suppress("DEPRECATION")
                 val res = Geocoder(ctx, Locale.KOREA).getFromLocationName(name, 1)
                 if (res != null && res.isNotEmpty()) {
                     return res[0].latitude to res[0].longitude
@@ -67,7 +68,7 @@ object Loc {
             val q = URLEncoder.encode(name, "UTF-8")
             val url = URL("https://nominatim.openstreetmap.org/search?q=$q&format=json&limit=1&countrycodes=kr")
             val conn = url.openConnection() as HttpURLConnection
-            conn.setRequestProperty("User-Agent", "BusArrival/0.5 (personal bus alert app)")
+            conn.setRequestProperty("User-Agent", "BusEta/1.0 (personal bus alert app)")
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

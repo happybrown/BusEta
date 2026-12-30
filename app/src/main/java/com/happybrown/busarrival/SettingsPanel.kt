@@ -129,6 +129,9 @@ class SettingsPanel(
         alertCard.addView(host.switchRow("진동", "도착 알림에 진동을 울려요", prefs.vibrateOn) {
             prefs.vibrateOn = it
         })
+        alertCard.addView(host.switchRow("공휴일엔 알림 쉬기", "신정·설날·추석 같은 공휴일엔 알림을 보내지 않아요", prefs.skipHolidays) {
+            prefs.skipHolidays = it
+        })
         content.addView(alertCard, host.lpMatch(top = 14))
 
         // ── 권한 상태 ──

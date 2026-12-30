@@ -1,9 +1,10 @@
 package com.happybrown.busarrival
 
 import android.Manifest
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
@@ -12,50 +13,104 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
-import android.content.res.ColorStateList
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
+/**
+ * BusEta 메인 화면: 하단 3탭(모니터링 · 정류장 · 설정)을 담는 한 Activity.
+ * - 모니터링: 지금 타야 할 버스 도착판 (히어로 카드 + 다다음 버스 + 빠른 동작)
+ * - 정류장: StopsPanel (등록한 정류장·운행 시간 관리)
+ * - 설정: SettingsPanel (테마·새로고침·반경·알림·권한·백업)
+ */
 class MainActivity : StyledActivity() {
 
     private lateinit var prefs: Prefs
     private val io = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
 
-    private lateinit var settingsList: LinearLayout
+    // ── 탭 ──
+    private lateinit var pages: List<View>
+    private lateinit var tabItems: MutableList<LinearLayout>
+    private lateinit var tabIcons: MutableList<ImageView>
+    private lateinit var tabLabels: MutableList<TextView>
+    private var currentTab = TAB_MONITOR
+    private var resumed = false
+    private lateinit var stopsPanel: StopsPanel
+    private lateinit var settingsPanel: SettingsPanel
+
+    private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        settingsPanel.onExportResult(uri)
+    }
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) settingsPanel.importFrom(uri)
+    }
+
+    // ── 모니터링 탭 ──
+    private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var hero: LinearLayout
     private lateinit var heroStation: TextView
     private lateinit var heroRoute: TextView
+    private lateinit var heroBadge: TextView
+    private lateinit var heroDirection: TextView
     private lateinit var heroBig: TextView
     private lateinit var heroUnit: TextView
+    private lateinit var heroUrgency: TextView
+    private lateinit var heroSeat: TextView
+    private lateinit var heroSeatHint: TextView
     private lateinit var heroSub: TextView
     private lateinit var heroMeta: TextView
     private lateinit var heroAsOf: TextView
     private lateinit var heroRefresh: TextView
     private lateinit var banner: TextView
+    private lateinit var errorCard: LinearLayout
+    private lateinit var errorText: TextView
+    private lateinit var retryBtn: TextView
     private lateinit var nextWrap: LinearLayout
     private lateinit var nextBody: LinearLayout
+    private lateinit var permWrap: LinearLayout
+    private lateinit var emptyMonitor: LinearLayout
+    private lateinit var quickCard: LinearLayout
+    private lateinit var quickTarget: TextView
+    private lateinit var quickRow: LinearLayout
+    private lateinit var alertSwitchHost: LinearLayout
+    private lateinit var countPill: TextView
+    private lateinit var subtitle: TextView
 
     private var settings: MutableList<BusSetting> = ArrayList()
     private var heroSetting: BusSetting? = null
     private var arrival: Arrival? = null
     private var asOfText: String = ""
     private var myLoc: Pair<Double, Double>? = null
+    private var loadingId: String? = null
+    private var nextRefreshAt = 0L
 
-    private val autoRefresh = object : Runnable {
+    private val ticker = object : Runnable {
         override fun run() {
-            captureLocation()
-            reload()
-            ui.postDelayed(this, 30000)
+            if (!resumed || currentTab != TAB_MONITOR) return
+            updateAsOf()
+            val s = heroSetting
+            if (s != null && loadingId == null && nextRefreshAt > 0 && System.currentTimeMillis() >= nextRefreshAt) {
+                captureLocation()
+                refreshArrival(false)
+            }
+            ui.postDelayed(this, 1000)
         }
     }
 
@@ -63,178 +118,561 @@ class MainActivity : StyledActivity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         AlertWorker.ensurePeriodic(this)
+        Notify.ensureChannels(this)
+        currentTab = savedInstanceState?.getInt(KEY_TAB, TAB_MONITOR)?.coerceIn(0, TAB_COUNT - 1) ?: TAB_MONITOR
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(28))
+            setBackgroundColor(pal.bg)
+            clipChildren = false
+            clipToPadding = false
         }
-        setContentView(ScrollView(this).apply {
+        val host = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        root.addView(host, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        buildMonitorPage()
+
+        stopsPanel = StopsPanel(this, prefs)
+        settingsPanel = SettingsPanel(
+            this, prefs,
+            launchExport = {
+                val stamp = SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date())
+                try {
+                    exportLauncher.launch("buseta-backup-$stamp.json")
+                } catch (e: Exception) {
+                    settingsPanel.showStatus("⚠ 파일 저장 화면을 열지 못했어요")
+                }
+            },
+            launchImport = {
+                try {
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                } catch (e: Exception) {
+                    settingsPanel.showStatus("⚠ 파일 선택 화면을 열지 못했어요")
+                }
+            }
+        )
+        val stopsPage = stopsPanel.build()
+        val settingsPage = settingsPanel.build()
+
+        pages = listOf(swipe, stopsPage, settingsPage)
+        for (p in pages) host.addView(p, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        root.addView(buildBottomNav(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        setContentView(root)
+
+        // 저장된 탭(테마 변경으로 다시 만들어진 경우)을 복원한다. 알림·위젯으로 다시 열면 기본은 모니터링.
+        showTab(currentTab, fromUser = false)
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_PERM)
+        }
+    }
+
+    // ───────────────────────── 하단 탭 바 ─────────────────────────
+
+    private fun buildBottomNav(): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        // 제스처·3버튼 내비게이션 바 위에 뜨도록 아래쪽 inset 을 더한다
+        applyBottomInsetPadding(wrap, 16, 4, 16, 8)
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = rounded(pal.surface, 26f, pal.border)
+            elevation = dp(10).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        val tabs = listOf(
+            Triple("모니터링", R.drawable.ic_tab_monitor, TAB_MONITOR),
+            Triple("정류장", R.drawable.ic_tab_stops, TAB_STOPS),
+            Triple("설정", R.drawable.ic_tab_settings, TAB_SETTINGS)
+        )
+        tabItems = ArrayList()
+        tabIcons = ArrayList()
+        tabLabels = ArrayList()
+        for ((label, icon, index) in tabs) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
+                setOnClickListener { showTab(index, fromUser = true) }
+            }
+            val iv = ImageView(this).apply {
+                setImageResource(icon)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val lbl = tv(label, 11.5f, pal.dim, true).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            item.addView(iv)
+            item.addView(lbl, lpWrap(top = 3))
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            if (index > 0) lp.marginStart = dp(4)
+            bar.addView(item, lp)
+            tabItems.add(item)
+            tabIcons.add(iv)
+            tabLabels.add(lbl)
+        }
+        wrap.addView(bar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        return wrap
+    }
+
+    private fun styleTabs() {
+        for (i in tabItems.indices) {
+            val on = i == currentTab
+            val fg = if (on) pal.primary else pal.dim
+            tabIcons[i].setColorFilter(fg)
+            tabLabels[i].setTextColor(fg)
+            tabLabels[i].typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            tabItems[i].background = ripple(rounded(if (on) pal.primarySoft else Color.TRANSPARENT, 20f))
+            tabItems[i].isSelected = on
+        }
+    }
+
+    /** 탭을 바꾼다. 데이터는 탭마다 보존되고, 바뀐 게 있을 때만 다시 그린다. */
+    private fun showTab(index: Int, fromUser: Boolean) {
+        val changed = index != currentTab
+        currentTab = index
+        for (i in pages.indices) pages[i].visibility = if (i == index) View.VISIBLE else View.GONE
+        styleTabs()
+        stopTicker()
+        if (index == TAB_MONITOR) {
+            applyRefreshSubtitle()
+            if (::quickCard.isInitialized) {
+                renderQuickActions()
+                updateBanner()
+            }
+            updateAsOf()
+            if (resumed) ui.post(ticker)
+        }
+        if (changed || !fromUser) {
+            when (index) {
+                TAB_STOPS -> if (changed) stopsPanel.refresh()
+                TAB_SETTINGS -> if (changed) settingsPanel.refresh()
+            }
+        }
+    }
+
+    private fun stopTicker() {
+        ui.removeCallbacks(ticker)
+    }
+
+    // ───────────────────────── 모니터링 탭 화면 ─────────────────────────
+
+    private fun buildMonitorPage() {
+        swipe = SwipeRefreshLayout(this).apply {
+            setBackgroundColor(pal.bg)
+            setColorSchemeColors(pal.primary, pal.amber, pal.teal)
+            setProgressBackgroundColorSchemeColor(pal.surface)
+            setOnRefreshListener { refreshArrival(true) }
+        }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // 위쪽·좌우만 시스템 바 여백을 더한다 (아래는 하단 탭 바가 따로 받는다)
+        applyTopInsetPadding(root, 16, 8, 16, 24)
+        val scroll = ScrollView(this).apply {
             setBackgroundColor(pal.bg)
             isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
             addView(root)
-        })
+        }
+        swipe.addView(scroll)
 
-        root.addView(tv("버스 도착 알림", 22f, pal.text, true))
-        root.addView(tv("경기버스정보 실시간 · 출퇴근 시간대 알림", 13f, pal.dim).apply {
-            setPadding(0, dp(2), 0, dp(12))
-        })
+        // ── 머리글 ──
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, dp(8), 4, dp(10))
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(tv("버스에타", 26f, pal.text, true))
+        subtitle = tv("경기버스정보 실시간 도착판", 12.5f, pal.dim).apply { setPadding(0, dp(4), 0, 0) }
+        titleCol.addView(subtitle)
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        countPill = pill("＋ 정류장", pal.surface2, pal.text, size = 13f, hPad = 12, vPad = 9) {
+            showTab(TAB_STOPS, fromUser = true)
+        }
+        header.addView(countPill)
+        root.addView(header)
+
+        // ── 권한 배너 자리 (조치가 필요할 때만 보인다) ──
+        permWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(permWrap)
 
         // ── 히어로: 다음 버스 도착판 ──
-        val hero = LinearLayout(this).apply {
+        hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF1B3350.toInt(), 0xFF1F5FA8.toInt())
-            ).apply { cornerRadius = dp(22).toFloat() }
-            setPadding(dp(20), dp(18), dp(20), dp(14))
-            elevation = dp(3).toFloat()
+            background = gradient(pal.heroFrom, pal.heroTo, 28f, GradientDrawable.Orientation.TL_BR)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            elevation = dp(5).toFloat()
         }
         root.addView(hero, lpMatch())
 
-        val heroTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val heroLeft = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        heroStation = tv("", 13f, 0xE6FFFFFF.toInt())
-        heroRoute = tv("", 19f, 0xFFFFFFFF.toInt(), true).apply { setPadding(0, dp(2), 0, 0) }
-        heroLeft.addView(heroStation)
-        heroLeft.addView(heroRoute)
-        heroTop.addView(heroLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        heroTop.addView(tv("🚌", 24f, 0xFFFFFFFF.toInt()).apply {
-            gravity = Gravity.CENTER
-            background = rounded(0x33FFFFFF, 999f)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        })
+        val heroTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        heroStation = tv("📍 정류장", 13.5f, pal.heroSub, true)
+        heroTop.addView(heroStation, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heroTop.addView(pill("● 실시간", pal.heroGlass, pal.heroText, size = 11f, hPad = 9, vPad = 5))
         hero.addView(heroTop)
+
+        val routeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        heroRoute = tv("—", 25f, pal.heroText, true, tnum = true)
+        heroBadge = pill("광역", argb(0.22f, pal.heroAccent), pal.heroAccent, size = 11.5f, hPad = 8, vPad = 4).apply {
+            visibility = View.GONE
+        }
+        heroDirection = tv("", 13f, pal.heroSub).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        heroUrgency = pill("여유", pal.heroGlass, pal.heroText, size = 12.5f, hPad = 12, vPad = 7).apply {
+            visibility = View.GONE
+        }
+        routeRow.addView(heroRoute)
+        routeRow.addView(heroBadge, lpWrap(start = 8))
+        routeRow.addView(heroDirection, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(8); marginEnd = dp(8)
+        })
+        routeRow.addView(heroUrgency)
+        hero.addView(routeRow)
 
         val bigRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
         }
-        heroBig = tv("—", 66f, 0xFFFFFFFF.toInt(), true).apply { includeFontPadding = false }
-        heroUnit = tv("", 22f, 0xFFFFFFFF.toInt(), true)
+        heroBig = tv("—", 74f, pal.heroText, true, tnum = true)
+        heroUnit = tv("", 22f, pal.heroText, true)
+        heroSeat = pill("좌석 정보 없음", pal.heroGlass, pal.heroSub, size = 18f, hPad = 14, vPad = 11).apply {
+            visibility = View.GONE
+            fontFeatureSettings = "tnum"
+        }
         bigRow.addView(heroBig)
         bigRow.addView(heroUnit, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = dp(6) })
+        bigRow.addView(TextView(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        bigRow.addView(heroSeat)
         hero.addView(bigRow)
 
-        heroSub = tv("", 14f, 0xE6FFFFFF.toInt()).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, 0)
+        heroSeatHint = tv("", 13f, pal.heroText, true).apply {
+            setPadding(0, dp(7), 0, 0)
+            visibility = View.GONE
         }
-        hero.addView(heroSub)
+        hero.addView(heroSeatHint)
 
-        heroMeta = tv("", 13f, 0xCCFFFFFF.toInt()).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, 0)
-        }
+        heroSub = tv("", 13.5f, pal.heroSub).apply { setPadding(0, dp(2), 0, 0) }
+        hero.addView(heroSub)
+        heroMeta = tv("", 12.5f, argb(0.82f, pal.heroSub)).apply { setPadding(0, dp(5), 0, 0) }
         hero.addView(heroMeta)
+
+        hero.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                topMargin = dp(14); bottomMargin = dp(10)
+            }
+            setBackgroundColor(argb(0.18f, 0xFFFFFFFF.toInt()))
+        })
 
         val heroBottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(12), 0, 0)
         }
-        heroAsOf = tv("", 11f, 0xB3FFFFFF.toInt())
+        heroAsOf = tv("", 11.5f, argb(0.78f, pal.heroSub))
         heroBottom.addView(heroAsOf, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        heroRefresh = pill("새로고침", 0x33FFFFFF, 0xFFFFFFFF.toInt()) { refreshArrival() }
+        heroRefresh = pill("↻ 새로고침", pal.heroGlass, pal.heroText, size = 12.5f, hPad = 12, vPad = 8) {
+            refreshArrival(true)
+        }
         heroBottom.addView(heroRefresh)
         hero.addView(heroBottom)
 
         // ── 앱 안 배너 ──
-        banner = tv("", 15f, pal.accentText, true).apply {
+        banner = tv("", 14.5f, pal.amberSoftText, true).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = rounded(pal.accent, 18f)
+            background = rounded(pal.amberSoft, 18f, argb(0.45f, pal.amber))
             visibility = View.GONE
         }
         root.addView(banner, lpMatch(top = 12))
+
+        // ── 오류 카드 (한 번에 다시 시도) ──
+        errorCard = card(radiusDp = 20f, fill = pal.coralSoft, stroke = argb(0.35f, pal.coral), elev = 0).apply {
+            visibility = View.GONE
+        }
+        val errRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        errorText = tv("", 13.5f, pal.coralSoftText, true)
+        errRow.addView(errorText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        retryBtn = pill("다시 시도", pal.coral, 0xFFFFFFFF.toInt(), size = 13f, hPad = 12, vPad = 9) {
+            refreshArrival(true)
+        }
+        errRow.addView(retryBtn)
+        errorCard.addView(errRow)
+        root.addView(errorCard, lpMatch(top = 12))
 
         // ── 다다음 버스 ──
         nextWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-        nextWrap.addView(tv("다다음 버스", 16f, pal.text, true).apply { setPadding(0, dp(16), 0, dp(6)) })
-        nextBody = card()
+        nextWrap.addView(tv("다다음 버스", 15.5f, pal.text, true).apply { setPadding(dp(2), dp(16), 0, dp(8)) })
+        nextBody = card(radiusDp = 22f)
         nextWrap.addView(nextBody)
         root.addView(nextWrap)
 
-        // ── 설정 목록 ──
-        root.addView(tv("내 설정", 16f, pal.text, true).apply { setPadding(0, dp(18), 0, dp(2)) })
-        settingsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(settingsList)
-        root.addView(pill("+ 새 설정 추가", pal.accent, pal.accentText) { openEditor(null) }, lpMatch(top = 10))
-
-        // ── 알림 스위치 ──
-        val alertCard = card()
-        alertCard.addView(tv("알림", 16f, pal.text, true))
-        alertCard.addView(switchRow("알림 켜기", "끄면 도착 알림을 보내지 않아요", prefs.enabled) {
-            prefs.enabled = it
-            updateBanner()
+        // ── 빈 상태: 정류장 탭으로 안내 ──
+        emptyMonitor = card(radiusDp = 24f).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(26), dp(20), dp(26))
+            visibility = View.GONE
+        }
+        emptyMonitor.addView(tv("🚌", 42f, pal.text))
+        emptyMonitor.addView(tv("아직 등록한 정류장이 없어요", 16f, pal.text, true).apply {
+            setPadding(0, dp(10), 0, 0)
         })
-        alertCard.addView(switchRow(
-            "정류장 2km 밖이면 알림 끄기",
-            "이미 정류장에서 멀어졌으면 그날 알림을 멈춰요",
-            prefs.locationOff
-        ) { prefs.locationOff = it })
-        alertCard.addView(switchRow(
-            "공휴일엔 알림 끄기",
-            "신정·설날·추석 같은 공휴일 아침엔 알림을 쉬어요",
-            prefs.skipHolidays
-        ) { prefs.skipHolidays = it; updateBanner() })
-        root.addView(alertCard, lpMatch(top = 14))
+        emptyMonitor.addView(tv("정류장 탭에서 노선 번호로 검색해 출퇴근 정류장을 추가해 보세요.", 13f, pal.dim).apply {
+            setPadding(0, dp(6), 0, 0)
+            gravity = Gravity.CENTER
+        })
+        emptyMonitor.addView(primaryPill("정류장 추가하러 가기") { showTab(TAB_STOPS, fromUser = true) }, lpMatch(top = 14))
+        root.addView(emptyMonitor, lpMatch(top = 2))
 
-        root.addView(tv("경기버스정보 실시간 도착 정보 기준", 11f, pal.dim).apply {
+        // ── 빠른 동작: 지금 보는 버스의 1회 알림 · 오늘만 건너뛰기 · 알림 ON/OFF ──
+        quickCard = card(radiusDp = 24f)
+        quickCard.addView(tv("빠른 동작", 16f, pal.text, true))
+        quickTarget = tv("", 13f, pal.primarySoftText, true).apply { setPadding(0, dp(4), 0, dp(10)) }
+        quickCard.addView(quickTarget)
+        quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        quickCard.addView(quickRow)
+        quickCard.addView(hDivider())
+        alertSwitchHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        quickCard.addView(alertSwitchHost)
+        root.addView(quickCard, lpMatch(top = 16))
+
+        root.addView(tv("경기버스정보 실시간 도착 정보 기준 · 버스에타", 11f, pal.dim).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(18), 0, 0)
         })
-
-        requestPermissionsIfNeeded()
     }
+
+    private fun renderQuickActions() {
+        val s = heroSetting
+        quickRow.removeAllViews()
+        alertSwitchHost.removeAllViews()
+        alertSwitchHost.addView(switchRow("알림 받기", "끄면 도착 알림을 보내지 않아요", prefs.enabled) {
+            prefs.enabled = it
+            updateBanner()
+        })
+        if (s == null) {
+            quickCard.visibility = View.GONE
+            return
+        }
+        quickCard.visibility = View.VISIBLE
+        quickTarget.text = "지금 보는 버스 · ${s.routeNm}번 · ${s.stationName}"
+        val today = ScheduleLogic.dateKey(Calendar.getInstance())
+        val resting = ScheduleLogic.isRestingToday(prefs.stateOf(s.id), today)
+        quickRow.addView(pill("🔔 지금 1회 알림", pal.primarySoft, pal.primarySoftText, size = 13f, hPad = 10, vPad = 10) {
+            showOneOffDialog(s)
+        }, lpWeight(1f))
+        quickRow.addView(pill(
+            if (resting) "↺ 오늘 다시 켜기" else "⏭ 오늘만 건너뛰기",
+            if (resting) pal.amberSoft else pal.surface2,
+            if (resting) pal.amberSoftText else pal.text,
+            size = 13f, hPad = 10, vPad = 10
+        ) { toggleRestToday(s) }, lpWeight(1f, start = 8))
+    }
+
+    private fun showOneOffDialog(s: BusSetting) {
+        val labels = OneOffLogic.CHOICES.map { "${it}분 전에 알림" }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("🔔 지금 1회 알림")
+            .setMessage("${s.routeNm}번 버스가 고른 시간 안에 오면 한 번만 알려드려요. (${OneOffLogic.TTL_MS / 60000}분 동안 유효)")
+            .setItems(labels) { _, which ->
+                val th = OneOffLogic.CHOICES[which]
+                prefs.addOneOff(OneOffLogic.create(s.id, th, System.currentTimeMillis()))
+                AlertWorker.runNow(this)
+                Toast.makeText(this, "${s.routeNm}번 ${th}분 전에 한 번 알려드릴게요", Toast.LENGTH_SHORT).show()
+                renderQuickActions()
+                stopsPanel.refresh(force = true)
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun toggleRestToday(s: BusSetting) {
+        val today = ScheduleLogic.dateKey(Calendar.getInstance())
+        val st = prefs.stateOf(s.id)
+        if (ScheduleLogic.isRestingToday(st, today)) {
+            ScheduleLogic.clearToday(st, today)
+            Toast.makeText(this, "${s.routeNm}번 오늘 알림을 다시 켰어요", Toast.LENGTH_SHORT).show()
+        } else {
+            ScheduleLogic.setSkipToday(st, today, true)
+            Toast.makeText(this, "${s.routeNm}번은 내일 다시 켜져요", Toast.LENGTH_SHORT).show()
+        }
+        prefs.putState(s.id, st)
+        renderQuickActions()
+        updateBanner()
+        stopsPanel.refresh(force = true)
+    }
+
+    // ───────────────────────── 생명주기 ─────────────────────────
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        renderPermissions()
         captureLocation()
-        reload()
-        ui.postDelayed(autoRefresh, 30000)
+        reload(refetch = true)
+        applyRefreshSubtitle()
+        if (currentTab == TAB_STOPS) stopsPanel.refresh()
+        if (currentTab == TAB_SETTINGS) settingsPanel.refresh()
+        nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
+        stopTicker()
+        if (currentTab == TAB_MONITOR) ui.post(ticker)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 알림·위젯에서 열면 항상 모니터링 탭으로
+        showTab(TAB_MONITOR, fromUser = false)
+        reload(refetch = true)
     }
 
     override fun onPause() {
         super.onPause()
-        ui.removeCallbacks(autoRefresh)
+        resumed = false
+        stopTicker()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_TAB, currentTab)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        io.shutdown()
+        ui.removeCallbacks(ticker)
+        io.shutdownNow()
     }
 
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1) {
+        if (requestCode == REQ_PERM) {
             if (Build.VERSION.SDK_INT >= 29 &&
                 checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                 checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
             ) {
-                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 2)
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQ_BG_LOC)
             }
-            captureLocation()
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            ) {
+                captureLocation()
+            }
+            renderPermissions()
+            if (::settingsPanel.isInitialized) settingsPanel.refresh()
         }
     }
 
-    private fun requestPermissionsIfNeeded() {
-        val need = ArrayList<String>()
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) need.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
-            need.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED)
-            need.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+    // ───────────────────────── 권한 ─────────────────────────
+
+    private fun renderPermissions() {
+        permWrap.removeAllViews()
+        val cards = ArrayList<View>()
+
+        val notifRuntime = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= 33 && !notifRuntime) {
+            cards.add(permBanner("🔔", "알림 권한이 꺼져 있어요", "권한 허용") { requestNotifPermission() })
+        } else if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            cards.add(permBanner("🔕", "앱 알림이 꺼져 있어요", "설정 열기") { openNotificationSettings() })
+        }
+
+        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine) {
+            cards.add(permBanner("📍", "위치 권한이 꺼져 있어요", "권한 허용") { requestLocationPermission() })
+        }
+
+        if (cards.isEmpty()) {
+            permWrap.visibility = View.GONE
+            return
+        }
+        permWrap.visibility = View.VISIBLE
+        for (v in cards) permWrap.addView(v, lpMatch(top = 10))
+    }
+
+    private fun permBanner(icon: String, title: String, action: String, onClick: () -> Unit): View {
+        val c = card(radiusDp = 18f, fill = pal.amberSoft, stroke = argb(0.35f, pal.amber), elev = 0)
+        c.setPadding(dp(14), dp(10), dp(12), dp(10))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(tv(icon, 16f, pal.amberSoftText))
+        row.addView(tv(title, 13.5f, pal.amberSoftText, true).apply { setPadding(dp(8), 0, dp(8), 0) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(pill(action, pal.amber, pal.onAmber, size = 12.5f, hPad = 11, vPad = 7, onClick = onClick))
+        c.addView(row)
+        return c
+    }
+
+    fun requestNotifPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_PERM)
+        }
+    }
+
+    fun requestLocationPermission() {
+        requestPermissions(
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            REQ_PERM
+        )
+    }
+
+    fun openNotificationSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            )
+        } catch (e: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    fun openAppDetailsSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))
+            )
+        } catch (e: Exception) { }
     }
 
     /** 앱을 열었을 때 위치를 한 번 받아 저장해 둔다 (백그라운드 알림이 거리를 재는 데 쓴다) */
@@ -261,7 +699,9 @@ class MainActivity : StyledActivity() {
             try {
                 lm.requestSingleUpdate(prov, listener, Looper.getMainLooper())
             } catch (e: Exception) {
-                try { lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, listener, Looper.getMainLooper()) } catch (e2: Exception) { }
+                try {
+                    lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, listener, Looper.getMainLooper())
+                } catch (e2: Exception) { }
             }
         } catch (e: Exception) {
             // 위치 서비스를 못 쓰면 거리 확인은 건너뛴다
@@ -273,205 +713,324 @@ class MainActivity : StyledActivity() {
         prefs.lastLng = l.longitude
         prefs.lastLocTime = l.time
         myLoc = l.latitude to l.longitude
-        if (notify) ui.post { if (!isFinishing) reload() }
+        if (notify) ui.post {
+            if (!isFinishing) {
+                reload(refetch = true)
+                stopsPanel.refresh()
+            }
+        }
+    }
+
+    // ───────────────────────── 탭 간 공용 ─────────────────────────
+
+    fun openEditor(id: String?) {
+        startActivity(Intent(this, EditActivity::class.java).apply { putExtra("id", id ?: "") })
+    }
+
+    /** 위치 서명: 위치가 바뀔 때만 정류장 목록의 거리 안내를 다시 그리게 한다 */
+    fun myLocKey(): String = myLoc?.let { String.format(Locale.US, "%.5f,%.5f", it.first, it.second) } ?: ""
+
+    /** 정류장 탭에서 설정을 바꿨을 때: 도착판을 다시 맞춘다 (같은 정류장이면 새로 받지 않는다) */
+    fun onSettingsChanged() {
+        reload(refetch = false)
+    }
+
+    /** 설정 탭에서 새로고침 간격·반경·알림 여부를 바꿨을 때 */
+    fun onGlobalSettingsChanged() {
+        applyRefreshSubtitle()
+        nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
+        updateBanner()
+        if (::stopsPanel.isInitialized) stopsPanel.refresh()
+    }
+
+    private fun applyRefreshSubtitle() {
+        if (::subtitle.isInitialized) {
+            subtitle.text = "${prefs.refreshSec}초마다 자동 갱신 · 경기버스정보 실시간"
+        }
     }
 
     /** 지금 위치에서 그 설정의 정류장까지 거리(m). 위치나 좌표를 모르면 null */
-    private fun distTo(s: BusSetting): Double? {
+    fun distTo(s: BusSetting): Double? {
         val loc = myLoc ?: return null
         if (s.stationLat == 0.0 || s.stationLng == 0.0) return null
         return Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
     }
 
-    private fun fmtDist(m: Double): String =
+    fun fmtDist(m: Double): String =
         if (m < 1000) "${Math.round(m)}m" else String.format(Locale.KOREA, "%.1fkm", m / 1000)
 
-    // ───────── 목록 ─────────
+    fun fmtKm(m: Int): String = if (m % 1000 == 0) "${m / 1000}km" else String.format(Locale.KOREA, "%.1fkm", m / 1000.0)
 
-    private fun reload() {
+    // ───────────────────────── 도착 정보 ─────────────────────────
+
+    private fun reload(refetch: Boolean = true) {
         if (myLoc == null) myLoc = Loc.last(this, prefs)
+        val prevHero = heroSetting
         settings = prefs.loadSettings()
         val enabled = settings.filter { it.enabled }
-        // 지금 위치에서 가장 가까운 설정을 도착판에 보여 준다
-        heroSetting = enabled
-            .mapNotNull { s -> distTo(s)?.let { s to it } }
-            .minByOrNull { it.second }?.first
+        heroSetting = enabled.firstOrNull { it.pinned }
+            ?: enabled.mapNotNull { s -> distTo(s)?.let { s to it } }.minByOrNull { it.second }?.first
             ?: enabled.firstOrNull() ?: settings.firstOrNull()
-        renderSettingsList()
-        if (heroSetting == null) {
-            arrival = null
-            showPlaceholder()
-        } else {
-            refreshArrival()
-        }
-    }
+        countPill.text = if (settings.isEmpty()) "＋ 정류장" else "정류장 ${settings.size}개"
 
-    private fun renderSettingsList() {
-        settingsList.removeAllViews()
-        if (settings.isEmpty()) {
-            settingsList.addView(tv("아직 설정이 없어요. '+ 새 설정 추가'로 노선과 정류장을 골라 주세요.", 14f, pal.dim)
-                .apply { setPadding(0, dp(10), 0, 0) })
+        val cur = heroSetting
+        if (cur == null) {
+            arrival = null
+            loadingId = null
+            showEmptyMonitoring()
+            renderQuickActions()
             return
         }
-        for (s in settings) {
-            val c = card()
-            val top = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(tv("${s.routeNm} · ${s.stationName}", 15f, pal.text, true))
-            if (s.directionLabel.isNotEmpty()) col.addView(tv(s.directionLabel, 13f, pal.dim))
-            top.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-            top.addView(Switch(this).apply {
-                isChecked = s.enabled
-                thumbTintList = ColorStateList(states, intArrayOf(pal.accent, pal.dim))
-                trackTintList = ColorStateList(states, intArrayOf(pal.accent, pal.surface2))
-                setOnCheckedChangeListener { _, v ->
-                    val list = prefs.loadSettings()
-                    val i = list.indexOfFirst { it.id == s.id }
-                    if (i >= 0) {
-                        list[i] = list[i].copy(enabled = v)
-                        prefs.saveSettings(list)
-                    }
-                    reload()
-                }
-            })
-            c.addView(top)
-            val alertText = if (s.alertMins.isEmpty()) "알림 기준 없음"
-            else s.alertMins.sortedDescending().joinToString("·") { "${it}분" } + " 전"
-            c.addView(tv("${dayNames(s.days)} ${fmt(s.startMin)}~${fmt(s.endMin)} · $alertText", 13f, pal.dim)
-                .apply { setPadding(0, dp(6), 0, 0) })
-            distTo(s)?.let { d ->
-                val near = d <= 2000.0
-                val tail = if (near) " · 가까워요" else " · 2km 밖이라 알림을 쉬어요"
-                c.addView(tv("지금 위치에서 ${fmtDist(d)}$tail", 12f, if (near) pal.accent else pal.dim)
-                    .apply { setPadding(0, dp(3), 0, 0) })
-            }
-            val btns = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(10), 0, 0)
-            }
-            btns.addView(pill("수정", pal.surface2, pal.text) { openEditor(s.id) },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            btns.addView(pill("삭제", pal.surface2, 0xFFB3261E.toInt()) { confirmDelete(s) },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
-            c.addView(btns)
-            settingsList.addView(c, lpMatch(top = 10))
+        emptyMonitor.visibility = View.GONE
+        hero.visibility = View.VISIBLE
+        renderQuickActions()
+
+        val same = prevHero != null && prevHero.id == cur.id &&
+            prevHero.stationId == cur.stationId && prevHero.routeId == cur.routeId
+        if (!same) {
+            arrival = null
+            asOfText = ""
+        }
+        if (refetch || !same || arrival == null) {
+            refreshArrival(false)
+        } else {
+            renderArrival()
+            updateBanner()
         }
     }
 
-    private fun confirmDelete(s: BusSetting) {
-        AlertDialog.Builder(this)
-            .setTitle("설정 삭제")
-            .setMessage("${s.routeNm} · ${s.stationName} 설정을 지울까요?")
-            .setPositiveButton("삭제") { _, _ ->
-                val list = prefs.loadSettings()
-                list.removeAll { it.id == s.id }
-                prefs.saveSettings(list)
-                reload()
-            }
-            .setNegativeButton("취소", null)
-            .show()
+    private fun showEmptyMonitoring() {
+        hero.visibility = View.GONE
+        banner.visibility = View.GONE
+        errorCard.visibility = View.GONE
+        nextWrap.visibility = View.GONE
+        quickCard.visibility = View.GONE
+        emptyMonitor.visibility = View.VISIBLE
     }
-
-    private fun openEditor(id: String?) {
-        startActivity(Intent(this, EditActivity::class.java).apply { putExtra("id", id ?: "") })
-    }
-
-    private fun fmt(min: Int): String = String.format(Locale.KOREA, "%02d:%02d", min / 60, min % 60)
-
-    private fun dayNames(csv: String): String {
-        val order = listOf(2 to "월", 3 to "화", 4 to "수", 5 to "목", 6 to "금", 7 to "토", 1 to "일")
-        val set = csv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
-        val s = order.filter { it.first in set }.joinToString("") { it.second }
-        return if (s.isEmpty()) "없음" else s + "요일"
-    }
-
-    // ───────── 도착 정보 ─────────
 
     private fun showPlaceholder() {
-        heroStation.text = "📍 아직 설정이 없어요"
-        heroRoute.text = "아래 '+ 새 설정 추가'로 노선과 정류장을 골라 주세요"
+        heroStation.text = "📍 아직 등록한 정류장이 없어요"
+        heroRoute.text = "버스에타"
+        heroBadge.visibility = View.GONE
+        heroDirection.text = ""
         heroBig.text = "—"
         heroUnit.text = ""
-        heroSub.text = ""
+        heroUrgency.visibility = View.GONE
+        heroSeat.visibility = View.GONE
+        heroSeatHint.visibility = View.GONE
+        heroSub.text = "정류장 탭에서 노선과 정류장을 골라 주세요"
         heroMeta.text = ""
         heroAsOf.text = ""
+        heroRefresh.text = "↻ 새로고침"
         banner.visibility = View.GONE
+        nextWrap.visibility = View.GONE
+        errorCard.visibility = View.GONE
+    }
+
+    private fun refreshArrival(manual: Boolean) {
+        val s = heroSetting
+        if (s == null) {
+            swipe.isRefreshing = false
+            return
+        }
+        if (s.stationId.isEmpty()) {
+            swipe.isRefreshing = false
+            showPlaceholder()
+            return
+        }
+        val radius = prefs.autoDisableRadiusM
+        val d = distTo(s)
+        if (radius > 0 && d != null && d > radius) {
+            arrival = null
+            loadingId = null
+            swipe.isRefreshing = false
+            errorCard.visibility = View.GONE
+            renderFar(s, d, radius)
+            prefs.setWidgetSnapshot(WidgetSnapshot.fromArrival(s, null, System.currentTimeMillis(), "정류장 반경 밖에 있어요"))
+            WidgetUpdater.updateAllWidgets(applicationContext)
+            return
+        }
+        if (loadingId == s.id && !manual) return
+        loadingId = s.id
+        errorCard.visibility = View.GONE
+        heroRefresh.text = "↻ 갱신 중"
+        if (arrival == null) renderLoading()
+        updateAsOf()
+
+        val stationId = s.stationId
+        val routeId = s.routeId
+        val setting = s
+        io.execute {
+            val result: Result<List<Arrival>> = runCatching { Gbis.arrivals(stationId) }
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                if (loadingId != setting.id) {
+                    swipe.isRefreshing = false
+                    return@post
+                }
+                loadingId = null
+                swipe.isRefreshing = false
+                heroRefresh.text = "↻ 새로고침"
+                nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
+                val cur = heroSetting
+                if (cur == null || cur.id != setting.id) return@post
+
+                result.onSuccess { list ->
+                    errorCard.visibility = View.GONE
+                    arrival = list.firstOrNull { it.routeId == routeId }
+                    asOfText = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+                    renderArrival()
+                    updateBanner()
+                    handleOneOffs(setting, arrival)
+                    prefs.setWidgetSnapshot(
+                        WidgetSnapshot.fromArrival(
+                            setting, arrival, System.currentTimeMillis(),
+                            if (arrival == null) "지금은 이 노선 도착 정보가 없어요" else ""
+                        )
+                    )
+                    WidgetUpdater.updateAllWidgets(applicationContext)
+                }.onFailure { e ->
+                    val msg = (e as? GbisException)?.message ?: "도착 정보를 불러오지 못했어요"
+                    showError(msg)
+                    if (arrival == null) {
+                        heroStation.text = "📍 ${setting.stationName}"
+                        heroRoute.text = "${setting.routeNm}번"
+                        heroBig.text = "—"
+                        heroUnit.text = ""
+                        heroUrgency.visibility = View.GONE
+                        heroSeat.visibility = View.GONE
+                        heroSeatHint.visibility = View.GONE
+                        heroSub.text = "도착 정보를 불러오지 못했어요"
+                        heroMeta.text = "인터넷 연결을 확인하고 다시 시도해 주세요"
+                        nextWrap.visibility = View.GONE
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderLoading() {
+        val s = heroSetting ?: return
+        heroStation.text = "📍 ${s.stationName}"
+        heroRoute.text = "${s.routeNm}번"
+        val cat = RouteTypes.label(s.routeTypeCd)
+        if (cat != null) {
+            heroBadge.visibility = View.VISIBLE
+            heroBadge.text = cat
+        } else heroBadge.visibility = View.GONE
+        heroDirection.text = if (s.directionLabel.isNotEmpty()) "  ${s.directionLabel}" else ""
+        heroBig.text = "…"
+        heroUnit.text = ""
+        heroUrgency.visibility = View.GONE
+        heroSeat.visibility = View.GONE
+        heroSeatHint.visibility = View.GONE
+        heroSub.text = "도착 정보를 불러오는 중…"
+        heroMeta.text = ""
         nextWrap.visibility = View.GONE
     }
 
-    private fun refreshArrival() {
-        val s = heroSetting
-        if (s == null || s.stationId.isEmpty()) {
-            showPlaceholder()
-            return
-        }
-        val d = distTo(s)
-        if (d != null && d > 2000.0) {
-            arrival = null
-            renderFar(s, d)
-            return
-        }
-        heroRefresh.text = "불러오는 중…"
-        val stationId = s.stationId
-        val routeId = s.routeId
-        io.execute {
-            val list = try { Gbis.arrivals(stationId) } catch (e: Exception) { null }
-            ui.post {
-                heroRefresh.text = "새로고침"
-                if (list == null) {
-                    heroAsOf.text = "도착 정보를 못 불러왔어요 — 잠시 뒤 다시 해 보세요"
-                    return@post
-                }
-                arrival = list.firstOrNull { it.routeId == routeId }
-                asOfText = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
-                renderArrival()
-                updateBanner()
+    private fun showError(msg: String) {
+        errorText.text = "⚠ $msg"
+        errorCard.visibility = View.VISIBLE
+    }
+
+    private fun updateAsOf() {
+        if (heroSetting == null || !::heroAsOf.isInitialized) return
+        heroAsOf.text = when {
+            loadingId != null -> "경기버스정보 · 불러오는 중…"
+            asOfText.isEmpty() -> "경기버스정보 실시간"
+            else -> {
+                val sec = Math.ceil((nextRefreshAt - System.currentTimeMillis()) / 1000.0).toInt().coerceAtLeast(0)
+                "경기버스정보 · $asOfText 기준 · ${sec}초 후 갱신"
             }
         }
+    }
+
+    private fun handleOneOffs(s: BusSetting, a: Arrival?) {
+        if (a == null) return
+        val nowMs = System.currentTimeMillis()
+        val active = prefs.oneOffs().filter { OneOffLogic.isActive(it, nowMs) }
+        val hit = active.filter { it.settingId == s.id }
+            .filter { OneOffLogic.shouldFire(it, a.predictTime1, nowMs) }
+            .minByOrNull { it.thresholdMin } ?: return
+        Notify.alert(this, prefs, s, a, hit.thresholdMin, oneOff = true)
+        prefs.putOneOffs(active.filter { it.id != hit.id })
+        stopsPanel.refresh(force = true)
     }
 
     private fun renderArrival() {
         val s = heroSetting ?: return
         val a = arrival
+        val routeType = a?.routeTypeCd?.ifEmpty { null } ?: s.routeTypeCd
         heroStation.text = "📍 ${s.stationName}"
-        heroRoute.text = buildString {
-            append(s.routeNm.ifEmpty { "노선" })
-            if (s.directionLabel.isNotEmpty()) append(" · ").append(s.directionLabel)
-        }
-        heroAsOf.text = "경기버스정보 실시간 · $asOfText 기준"
+        heroRoute.text = "${s.routeNm}번"
+        val cat = RouteTypes.label(routeType)
+        if (cat != null) {
+            heroBadge.visibility = View.VISIBLE
+            heroBadge.text = cat
+        } else heroBadge.visibility = View.GONE
+        heroDirection.text = if (s.directionLabel.isNotEmpty()) "  ${s.directionLabel}" else ""
+        updateAsOf()
+
         if (a == null) {
             heroBig.text = "—"
             heroUnit.text = ""
+            heroUrgency.visibility = View.GONE
+            heroSeat.visibility = View.GONE
+            heroSeatHint.visibility = View.GONE
             heroSub.text = "지금은 이 노선 도착 정보가 없어요"
             heroMeta.text = "운행 시간이 아닐 수 있어요"
             nextWrap.visibility = View.GONE
             return
         }
         val t = a.predictTime1
-        if (t <= 0) {
-            heroBig.text = "곧"
-            heroUnit.text = "도착"
-        } else {
-            heroBig.text = t.toString()
-            heroUnit.text = "분 후"
+        heroBig.text = EtaLogic.bigText(t)
+        heroUnit.text = EtaLogic.unitText(t)
+
+        val u = EtaLogic.urgency(t)
+        heroUrgency.visibility = View.VISIBLE
+        heroUrgency.text = EtaLogic.urgencyLabel(t)
+        val (ubg, ufg) = when (u) {
+            Urgency.SOON -> 0xFFEF4444.toInt() to 0xFFFFFFFF.toInt()
+            Urgency.NEAR -> 0xFFFBBF24.toInt() to 0xFF201500.toInt()
+            Urgency.RELAXED -> 0xFF2DD4BF.toInt() to 0xFF04211F.toInt()
+            Urgency.UNKNOWN -> pal.heroGlass to 0xFFFFFFFF.toInt()
         }
-        val eta = if (t > 0) {
-            val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, t) }
-            String.format(Locale.KOREA, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
-        } else null
+        heroUrgency.background = rounded(ubg, 999f)
+        heroUrgency.setTextColor(ufg)
+
+        // 빈좌석 수: 도착 시간 옆의 큰 배지로 강조 (0석 만석은 강한 경고색)
+        val seat = a.remainSeat1
+        val seatUrgency = SeatLogic.urgency(seat)
+        heroSeat.visibility = View.VISIBLE
+        styleSeatBadge(heroSeat, seat, onHero = true)
+        heroSeat.setTextSize(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            if (seatUrgency == SeatUrgency.UNKNOWN) 13.5f else 18f
+        )
+        val seatHint = SeatLogic.hint(seat)
+        if (seatHint != null) {
+            heroSeatHint.visibility = View.VISIBLE
+            heroSeatHint.text = seatHint
+            heroSeatHint.setTextColor(when (seatUrgency) {
+                SeatUrgency.FULL -> 0xFFFECACA.toInt()
+                SeatUrgency.LOW -> 0xFFFDE68A.toInt()
+                else -> pal.heroText
+            })
+        } else {
+            heroSeatHint.visibility = View.GONE
+        }
+
+        val nowCal = Calendar.getInstance()
+        val etaClock = EtaLogic.etaClock(nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE), t)
         heroSub.text = listOfNotNull(
-            if (a.locationNo1 > 0) "${a.locationNo1}정류장 전" else null,
+            EtaLogic.stopsLabel(a.locationNo1),
             a.stationNm1.ifEmpty { null },
-            eta?.let { "예상 도착 $it" }
+            if (t > 0) "예상 도착 $etaClock" else "지금 도착 예정"
         ).joinToString(" · ").ifEmpty { "위치 정보 없음" }
         heroMeta.text = listOfNotNull(
-            a.plateNo1.ifEmpty { null },
-            if (a.remainSeat1 >= 0) "빈자리 ${a.remainSeat1}석" else null,
-            if (a.endBus1) "막차" else null
+            if (a.endBus1) "막차" else null,
+            if (a.firstTime.isNotEmpty() && a.lastTime.isNotEmpty()) "첫차 ${a.firstTime} · 막차 ${a.lastTime}" else null
         ).joinToString(" · ")
 
         if (a.predictTime2 > 0) {
@@ -482,40 +1041,33 @@ class MainActivity : StyledActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            left.addView(tv("${a.predictTime2}분 후", 19f, pal.text, true))
+            left.addView(tv("${a.predictTime2}분 후", 20f, pal.text, true, tnum = true))
             left.addView(tv(listOfNotNull(
-                if (a.locationNo2 > 0) "${a.locationNo2}정류장 전" else null,
+                EtaLogic.stopsLabel(a.locationNo2),
                 a.stationNm2.ifEmpty { null }
-            ).joinToString(" · ").ifEmpty { "위치 정보 없음" }, 13f, pal.dim))
-            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val right = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.END
-            }
-            if (a.plateNo2.isNotEmpty()) right.addView(tv(a.plateNo2, 13f, pal.text, true))
-            if (a.remainSeat2 >= 0) right.addView(tv("빈자리 ${a.remainSeat2}석", 13f, pal.dim))
-            row.addView(right)
+            ).joinToString(" · ").ifEmpty { "위치 정보 없음" }, 12.5f, pal.dim).apply { setPadding(0, dp(3), 0, 0) })
+            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            })
+            // 다다음 버스도 차량번호 없이 빈좌석 수를 같은 색 배지로 크게 보여 준다
+            row.addView(seatChip(a.remainSeat2, size = 15f, hPad = 13, vPad = 9))
             nextBody.addView(row)
         } else {
             nextWrap.visibility = View.GONE
         }
     }
 
-    private fun isHolidayToday(): Boolean {
-        val key = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(Date())
-        return Holidays.isHoliday(key)
-    }
-
     private fun updateBanner() {
+        if (!::banner.isInitialized) return
         val s = heroSetting
         val t = arrival?.predictTime1 ?: -1
-        val far = s != null && (distTo(s) ?: 0.0) > 2000.0
-        val hit = if (prefs.enabled && t >= 0 && s != null && !far)
-            s.alertMins.filter { it >= t }.minOrNull() else null
+        val radius = prefs.autoDisableRadiusM
+        val far = s != null && radius > 0 && (distTo(s) ?: 0.0) > radius
+        val hit = if (prefs.enabled && t >= 0 && s != null && !far) EtaLogic.nextThresholdHit(s.alertMins, t) else null
         if (hit != null) {
             banner.text = "⏰ ${hit}분 전이에요 — 나갈 준비하세요"
             banner.visibility = View.VISIBLE
-        } else if (prefs.enabled && prefs.skipHolidays && isHolidayToday()) {
+        } else if (prefs.enabled && prefs.skipHolidays && Holidays.isHoliday(ScheduleLogic.dateKey(Calendar.getInstance()))) {
             banner.text = "🎉 오늘은 공휴일이라 알림을 쉬어요"
             banner.visibility = View.VISIBLE
         } else {
@@ -523,20 +1075,36 @@ class MainActivity : StyledActivity() {
         }
     }
 
-    /** 정류장에서 2km 넘게 떨어져 있을 때: 도착 정보 대신 위치 안내 */
-    private fun renderFar(s: BusSetting, dist: Double) {
+    /** 정류장 반경 밖에 있을 때: 도착 정보 대신 위치 안내 */
+    private fun renderFar(s: BusSetting, dist: Double, radius: Int) {
         heroStation.text = "📍 ${s.stationName}"
-        heroRoute.text = buildString {
-            append(s.routeNm.ifEmpty { "노선" })
-            if (s.directionLabel.isNotEmpty()) append(" · ").append(s.directionLabel)
-        }
+        heroRoute.text = "${s.routeNm}번"
+        val cat = RouteTypes.label(s.routeTypeCd)
+        if (cat != null) {
+            heroBadge.visibility = View.VISIBLE
+            heroBadge.text = cat
+        } else heroBadge.visibility = View.GONE
+        heroDirection.text = if (s.directionLabel.isNotEmpty()) "  ${s.directionLabel}" else ""
         heroBig.text = "—"
         heroUnit.text = ""
+        heroUrgency.visibility = View.GONE
+        heroSeat.visibility = View.GONE
+        heroSeatHint.visibility = View.GONE
         heroSub.text = "지금 정류장에서 ${fmtDist(dist)} 떨어져 있어요"
-        heroMeta.text = "정류장 2km 안에 들어오면 도착 정보를 보여드려요"
+        heroMeta.text = "정류장 반경 ${fmtKm(radius)} 안에 들어오면 도착 정보를 보여드려요"
         heroAsOf.text = "위치 기준 · " + SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
-        heroRefresh.text = "새로고침"
+        heroRefresh.text = "↻ 새로고침"
         banner.visibility = View.GONE
         nextWrap.visibility = View.GONE
+    }
+
+    companion object {
+        private const val REQ_PERM = 1
+        private const val REQ_BG_LOC = 2
+        private const val KEY_TAB = "buseta_tab"
+        const val TAB_MONITOR = 0
+        const val TAB_STOPS = 1
+        const val TAB_SETTINGS = 2
+        private const val TAB_COUNT = 3
     }
 }
