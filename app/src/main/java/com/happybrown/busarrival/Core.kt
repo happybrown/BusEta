@@ -180,6 +180,13 @@ object SeatLogic {
         SeatUrgency.UNKNOWN -> null
     }
 
+    /** 노선도·지도 마커에 붙이는 짧은 좌석 문구: "23석" / "2석" / "만석". 정보가 없으면 null */
+    fun shortLabel(remainSeat: Int): String? = when (urgency(remainSeat)) {
+        SeatUrgency.FULL -> "만석"
+        SeatUrgency.LOW, SeatUrgency.AVAILABLE -> "${remainSeat}석"
+        SeatUrgency.UNKNOWN -> null
+    }
+
     /** 만석·거의 참일 때 카드 아래에 덧붙이는 한 줄 안내 */
     fun hint(remainSeat: Int): String? = when (urgency(remainSeat)) {
         SeatUrgency.FULL -> "만석이에요 · 다음 버스를 확인하세요"
@@ -209,6 +216,105 @@ object RouteTypes {
     }
 
     fun label(routeTypeCd: String): String? = category(routeTypeCd)?.label
+}
+
+// ───────────────────────────── 실시간 노선도·지도 (EPSG:3857 → WGS84) ─────────────────────────────
+
+/**
+ * 경기버스정보 실시간 위치 좌표는 EPSG:3857(미터)로 내려온다(예: x=14155973, y=4537755).
+ * 지도(Leaflet/OpenStreetMap)에 찍으려면 WGS84(위도·경도)로 바꿔야 한다. 순수 계산이라 단위 테스트로 검증한다.
+ */
+object Mercator {
+    private const val EARTH_HALF = 20037508.34
+
+    /**
+     * EPSG:3857(x=경도 미터, y=위도 미터) → (위도, 경도).
+     * - 이미 WGS84 범위이면(|x|<=180, |y|<=90) 그대로 통과
+     * - 0·NaN·무한대·범위 밖 결과는 null
+     */
+    fun toLatLng(x: Double, y: Double): Pair<Double, Double>? {
+        if (!x.isFinite() || !y.isFinite()) return null
+        if (x == 0.0 || y == 0.0) return null
+        if (kotlin.math.abs(x) <= 180.0 && kotlin.math.abs(y) <= 90.0) return y to x
+        val lng = (x / EARTH_HALF) * 180.0
+        val lat = (Math.atan(Math.exp((y / EARTH_HALF) * Math.PI)) * 360.0 / Math.PI) - 90.0
+        if (!lat.isFinite() || !lng.isFinite()) return null
+        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+        return lat to lng
+    }
+}
+
+/**
+ * 노선도·지도 화면이 함께 쓰는 순수 판단: 방향 자동 선택, 방향별 버스 거르기, 버스가 어느 정류장에 다가가는지.
+ */
+object LiveRouteLogic {
+    enum class Direction(val label: String, val code: String) {
+        UP("상행", "U"), DOWN("하행", "D")
+    }
+
+    fun stopsFor(data: LiveRouteData, dir: Direction): List<RouteStopPoint> =
+        when (dir) { Direction.UP -> data.upStops; Direction.DOWN -> data.downStops }
+
+    /**
+     * targetStationId 가 들어 있는 방향을 고른다.
+     * 상행 목록에 있으면 상행, 하행 목록에만 있으면 하행. 어디에도 없으면 정류장이 있는 쪽(기본 상행).
+     */
+    fun autoDirection(data: LiveRouteData, targetStationId: String): Direction {
+        if (targetStationId.isNotEmpty()) {
+            if (data.upStops.any { it.stationId == targetStationId }) return Direction.UP
+            if (data.downStops.any { it.stationId == targetStationId }) return Direction.DOWN
+        }
+        return if (data.upStops.isNotEmpty() || data.downStops.isEmpty()) Direction.UP else Direction.DOWN
+    }
+
+    /** 이 방향으로 달리는 버스만. dir 값이 비어 있으면 정류장 목록으로 추정한다 */
+    fun busesFor(data: LiveRouteData, dir: Direction): List<LiveBus> {
+        val stopIds = stopsFor(data, dir).map { it.stationId }.toSet()
+        return data.buses.filter { b ->
+            when {
+                b.dir.equals(dir.code, ignoreCase = true) -> true
+                b.dir.isEmpty() -> b.toStationId in stopIds || b.fromStationId in stopIds
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * 버스가 다가가는 정류장의 목록 인덱스.
+     * 1) toStationId 와 같은 정류장 → 2) fromStationId 와 같은 정류장 → 3) 좌표상 가장 가까운 정류장 → 없으면 -1
+     */
+    fun anchorStopIndex(stops: List<RouteStopPoint>, bus: LiveBus): Int {
+        if (stops.isEmpty()) return -1
+        if (bus.toStationId.isNotEmpty()) {
+            val i = stops.indexOfFirst { it.stationId == bus.toStationId }
+            if (i >= 0) return i
+        }
+        if (bus.fromStationId.isNotEmpty()) {
+            val i = stops.indexOfFirst { it.stationId == bus.fromStationId }
+            if (i >= 0) return i
+        }
+        if (bus.lat != 0.0 || bus.lng != 0.0) {
+            var best = -1
+            var bestD = Double.MAX_VALUE
+            for ((i, s) in stops.withIndex()) {
+                if (s.lat == 0.0 && s.lng == 0.0) continue
+                val d = Loc.distanceMeters(bus.lat, bus.lng, s.lat, s.lng)
+                if (d < bestD) { bestD = d; best = i }
+            }
+            if (best >= 0) return best
+        }
+        return -1
+    }
+
+    /** 정류장 인덱스 → 그 정류장에 다가가는 버스들. 자리를 못 찾은 버스는 key -1 에 모은다 */
+    fun busesByStopIndex(stops: List<RouteStopPoint>, buses: List<LiveBus>): Map<Int, List<LiveBus>> {
+        val out = LinkedHashMap<Int, MutableList<LiveBus>>()
+        for (b in buses) {
+            val idx = anchorStopIndex(stops, b)
+            out.getOrPut(idx) { ArrayList() }.add(b)
+        }
+        return out
+    }
 }
 
 // ───────────────────────────── 요일·운행 시간대 ─────────────────────────────
@@ -898,6 +1004,111 @@ object GbisParser {
     /** 정류장 이름 등 부가 정보가 필요할 때 쓰는 응답 확인 */
     fun parseStationName(text: String): String? =
         root(text).optJSONObject("result")?.let { str(it, "stationNm").ifEmpty { null } }
+
+    // ── searchRouteJson 실시간 노선도·지도 ──
+
+    private fun optDoubleAny(o: JSONObject, key: String): Double {
+        if (o.isNull(key)) return Double.NaN
+        return when (val v = o.opt(key)) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull() ?: Double.NaN
+            else -> Double.NaN
+        }
+    }
+
+    private fun firstArrayDouble(arr: JSONArray?): Double {
+        if (arr == null || arr.length() == 0) return Double.NaN
+        return when (val v = arr.opt(0)) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull() ?: Double.NaN
+            else -> Double.NaN
+        }
+    }
+
+    private fun firstArrayString(arr: JSONArray?): String {
+        if (arr == null || arr.length() == 0) return ""
+        val s = arr.opt(0)?.toString()?.trim() ?: ""
+        return if (s == "null") "" else s
+    }
+
+    private fun parseStopPoints(arr: JSONArray?): List<RouteStopPoint> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<RouteStopPoint>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sid = str(o, "stationId")
+            if (sid.isEmpty()) continue
+            val ll = Mercator.toLatLng(optDoubleAny(o, "lon"), optDoubleAny(o, "lat"))
+            val seq = str(o, "stationSeq").toIntOrNull() ?: (out.size * 2)
+            out.add(
+                RouteStopPoint(
+                    stationId = sid,
+                    name = str(o, "stationNm"),
+                    stationNo = str(o, "stationNo"),
+                    seq = seq,
+                    lat = ll?.first ?: 0.0,
+                    lng = ll?.second ?: 0.0
+                )
+            )
+        }
+        return out
+    }
+
+    private fun parseLiveBuses(arr: JSONArray?): List<LiveBus> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<LiveBus>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val vehId = str(o, "vehId")
+            val from = str(o, "fromStationId")
+            val to = str(o, "toStationId")
+            if (vehId.isEmpty() && from.isEmpty() && to.isEmpty()) continue
+            val ll = Mercator.toLatLng(
+                firstArrayDouble(o.optJSONArray("busXList")),
+                firstArrayDouble(o.optJSONArray("busYList"))
+            )
+            val seat = str(o, "seat").toIntOrNull() ?: -1
+            out.add(
+                LiveBus(
+                    vehId = vehId,
+                    dir = firstArrayString(o.optJSONArray("busDirList")).uppercase(Locale.ROOT),
+                    fromStationId = from,
+                    toStationId = to,
+                    lat = ll?.first ?: 0.0,
+                    lng = ll?.second ?: 0.0,
+                    remainSeat = if (seat < 0) -1 else seat,
+                    density = str(o, "density"),
+                    lowFloor = firstArrayString(o.optJSONArray("lowBusYn")).equals("Y", ignoreCase = true)
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * searchRouteJson 응답 → 실시간 노선도·지도 데이터.
+     * - result.gg.up.list / down.list: 방향별 정류장(좌표는 EPSG:3857 → WGS84)
+     * - result.realTime.list: 지금 달리는 버스(위치·방향·남은 좌석)
+     * result 가 없거나 노선·정류장 정보가 모두 비어 있으면 null.
+     */
+    fun parseLiveRoute(text: String): LiveRouteData? {
+        val res = root(text).optJSONObject("result") ?: return null
+        val gg = res.optJSONObject("gg") ?: JSONObject()
+        val route = gg.optJSONObject("route") ?: JSONObject()
+        val up = parseStopPoints(gg.optJSONObject("up")?.optJSONArray("list"))
+        val down = parseStopPoints(gg.optJSONObject("down")?.optJSONArray("list"))
+        val buses = parseLiveBuses(res.optJSONObject("realTime")?.optJSONArray("list"))
+        if (route.length() == 0 && up.isEmpty() && down.isEmpty()) return null
+        val routeTypeCd = str(gg, "routeTypeCd").ifEmpty { str(route, "routeTypeCd") }
+        return LiveRouteData(
+            routeId = str(route, "routeId"),
+            routeNm = str(route, "routeNm"),
+            routeTypeCd = routeTypeCd,
+            upStops = up,
+            downStops = down,
+            buses = buses
+        )
+    }
 
     /** 노선 검색 결과에서 좌표 계산용 여부와 무관하게 첫 노선 하나 */
     fun firstRouteId(text: String): String? = parseRoutes(text).firstOrNull()?.routeId

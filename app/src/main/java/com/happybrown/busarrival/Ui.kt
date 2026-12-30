@@ -272,6 +272,17 @@ abstract class StyledActivity : AppCompatActivity() {
         return pill(cat.label, bg, fg, size = 11.5f, hPad = 8, vPad = 4)
     }
 
+    /** 노선도·지도의 노선 선 색: 직행·광역 코랄 레드, 시내 틸, 마을 앰버, 모르면 프라이머리 */
+    fun routeLineColor(routeTypeCd: String): Int = when (RouteTypes.category(routeTypeCd)) {
+        RouteCategory.WIDE, RouteCategory.DIRECT -> pal.coral
+        RouteCategory.CITY -> pal.teal
+        RouteCategory.VILLAGE -> pal.amber
+        null -> pal.primary
+    }
+
+    /** '#RRGGBB' — WebView 지도에 넘길 색 */
+    fun hexColor(color: Int): String = String.format("#%06X", 0xFFFFFF and color)
+
     fun switchWidget(checked: Boolean, onChange: (Boolean) -> Unit): MaterialSwitch =
         MaterialSwitch(this).apply {
             isChecked = checked
