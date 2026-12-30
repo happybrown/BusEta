@@ -48,6 +48,41 @@ data class Arrival(
     val routeTypeCd: String = ""
 )
 
+/** 노선도·지도에 쓰는 정류장 좌표 (WGS84 위도·경도). 좌표를 못 풀면 0.0 */
+data class RouteStopPoint(
+    val stationId: String,
+    val name: String,
+    val stationNo: String,
+    val seq: Int,
+    val lat: Double,
+    val lng: Double
+)
+
+/** 노선 위를 달리는 실시간 버스 한 대 */
+data class LiveBus(
+    val vehId: String,
+    /** "U" 상행 / "D" 하행 */
+    val dir: String,
+    val fromStationId: String,
+    val toStationId: String,
+    val lat: Double,
+    val lng: Double,
+    /** 남은 빈자리. 정보가 없으면 -1 */
+    val remainSeat: Int,
+    val density: String = "",
+    val lowFloor: Boolean = false
+)
+
+/** searchRouteJson 응답: 방향별 정류장과 지금 달리는 버스들 */
+data class LiveRouteData(
+    val routeId: String,
+    val routeNm: String,
+    val routeTypeCd: String,
+    val upStops: List<RouteStopPoint>,
+    val downStops: List<RouteStopPoint>,
+    val buses: List<LiveBus>
+)
+
 class GbisException(message: String) : Exception(message)
 
 /** 경기버스정보 실시간 도착 정보 (로그인 없이 쓰는 공개 주소) */
@@ -96,4 +131,8 @@ object Gbis {
     /** 정류장에 오는 버스들의 도착 정보 */
     fun arrivals(stationId: String): List<Arrival> =
         GbisParser.parseArrivals(post("cmd=searchBusStationJson&stationId=$stationId"))
+
+    /** 노선의 방향별 정류장 목록과 지금 달리는 버스들의 실시간 위치 (searchRouteJson) */
+    fun liveRoute(routeId: String): LiveRouteData? =
+        GbisParser.parseLiveRoute(post("cmd=searchRouteJson&routeId=$routeId"))
 }

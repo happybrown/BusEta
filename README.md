@@ -8,6 +8,7 @@
 - **모니터링** (기본): 지금 타야 할 다음 버스 도착판(히어로 카드·빈좌석 강조 배지·다다음 버스), 당겨서/수동 새로고침, 도착 전 배너, 빠른 동작(지금 1회 알림·오늘만 건너뛰기·알림 받기). 권한 같은 조치가 필요할 때만 콤팩트 배너를 띄우고, 등록한 정류장이 없으면 `정류장 추가하러 가기`로 정류장 탭을 안내합니다
 - **정류장**: 등록한 정류장·노선·운행 시간 목록, 요약과 필터(전체/켜짐/꺼짐/오늘 쉼), 카드를 누르면 수정, 켜기/끄기·★ 고정·▲▼ 순서·복제·삭제·지금 1회 알림·오늘만 건너뛰기, `＋ 정류장 추가`
 - **설정**: 테마(시스템/라이트/다크), 자동 새로고침 간격, 정류장 반경 자동 끄기, 알림 소리·진동, 권한 상태와 바로 허용/설정 링크, JSON 백업·복원, 앱 버전·GitHub 저장소 링크
+- **실시간 노선도·지도** (`RouteMapActivity`, v0.7.0): 모니터링 히어로 카드의 `🗺 노선도` 또는 정류장 카드의 `🗺 실시간 노선도` 를 누르면 열립니다. **노선도**(기본)는 세로 정류장 목록 위에 지금 달리는 버스와 남은 좌석 배지(`23석`/`만석`/`2석`)를 보여 주고 내 정류장으로 자동 스크롤, **지도**는 OpenStreetMap + Leaflet(WebView, API 키 없음)으로 노선·정류장·내 정류장·버스 좌석 배지를 그립니다. `상행`/`하행` 자동 선택, 20초마다 자동 갱신, `📍 내 정류장`·`전체 노선` 버튼, 오프라인 시 오류 안내
 
 하단 탭 바는 엣지투엣지 화면에서 상태바와 내비게이션 바(제스처·3버튼) inset 을 반영해 겹치지 않게 띄웁니다. 탭을 오가도 화면 상태는 유지되고, 알림·위젯을 누르면 항상 모니터링 탭으로 열립니다.
 
@@ -42,7 +43,7 @@
 도착 정보는 경기버스정보 공개 주소(`https://www.gbis.go.kr/gbis2014/schBusAPI.action`)의 JSON 응답만 사용합니다. 로그인이나 키가 필요 없습니다. 응답이 HTML/XML 오류 페이지이거나 연결이 안 되면 앱은 오류 안내와 `다시 시도`를 보여 줍니다.
 
 - `searchAllJson` — 노선 검색
-- `searchRouteJson` — 노선 방향(`turnSeq`)과 경유 정류장
+- `searchRouteJson` — 노선 방향(`turnSeq`)과 경유 정류장, 실시간 버스 위치(`realTime.list`: EPSG:3857 좌표·남은 좌석·진행 방향), 방향별 정류장 좌표(`gg.up.list`/`gg.down.list`)
 - `searchBusStationJson` — 정류소별 버스 도착 정보(`predictTime1/2`, `locationNo1/2`, `remainSeatCnt1/2`, `routeTypeCd` 등)
 
 ## 아이콘
@@ -61,7 +62,7 @@
 gradle testDebugUnitTest assembleDebug
 ```
 
-단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), 백업 JSON, 경기버스정보 응답 파싱을 다룹니다.
+단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), 백업 JSON, 경기버스정보 응답 파싱, `Mercator`·`LiveRouteLogic`·`parseLiveRoute`(실시간 노선도·지도)를 다룹니다.
 
 ## 배포
 

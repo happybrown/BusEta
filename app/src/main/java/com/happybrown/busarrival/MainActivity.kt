@@ -364,8 +364,14 @@ class MainActivity : StyledActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        heroStation = tv("📍 정류장", 13.5f, pal.heroSub, true)
+        heroStation = tv("📍 정류장", 13.5f, pal.heroSub, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         heroTop.addView(heroStation, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heroTop.addView(pill("🗺 노선도", pal.heroGlass, pal.heroText, size = 11.5f, hPad = 10, vPad = 6) {
+            openRouteMap(heroSetting)
+        }, lpWrap(end = 6))
         heroTop.addView(pill("● 실시간", pal.heroGlass, pal.heroText, size = 11f, hPad = 9, vPad = 5))
         hero.addView(heroTop)
 
@@ -784,6 +790,15 @@ class MainActivity : StyledActivity() {
 
     fun openEditor(id: String?) {
         startActivity(Intent(this, EditActivity::class.java).apply { putExtra("id", id ?: "") })
+    }
+
+    /** 지금 보는 정류장의 실시간 노선도·지도 화면을 연다 */
+    fun openRouteMap(s: BusSetting?) {
+        if (s == null || s.routeId.isEmpty()) {
+            Toast.makeText(this, "노선 정보가 없어 노선도를 열 수 없어요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(RouteMapActivity.intent(this, s))
     }
 
     /** 위치 서명: 위치가 바뀔 때만 정류장 목록의 거리 안내를 다시 그리게 한다 */

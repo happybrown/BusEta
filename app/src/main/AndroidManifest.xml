@@ -33,6 +33,11 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".RouteMapActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
         <receiver
             android:name=".ArrivalWidgetProvider"
             android:exported="true"

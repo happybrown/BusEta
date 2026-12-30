@@ -287,10 +287,20 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
             c.addView(statusTv, host.lpMatch(top = 8))
         }
 
+        // 실시간 노선도·지도 (정류장 카드를 눌러 수정하는 동작은 그대로 둔다)
+        val rowMap = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, host.dp(12), 0, 0)
+        }
+        rowMap.addView(host.pill("🗺 실시간 노선도 · 지금 버스 위치", pal.tealSoft, pal.tealSoftText, size = 13f, hPad = 10, vPad = 10) {
+            host.openRouteMap(s)
+        }, host.lpWeight(1f))
+        c.addView(rowMap)
+
         // 빠른 동작: 1회 알림 · 오늘만 건너뛰기
         val rowA = LinearLayout(host).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, host.dp(12), 0, 0)
+            setPadding(0, host.dp(8), 0, 0)
         }
         rowA.addView(host.pill("🔔 지금 1회 알림", pal.primarySoft, pal.primarySoftText, size = 13f, hPad = 10, vPad = 10) {
             showOneOffDialog(s)
