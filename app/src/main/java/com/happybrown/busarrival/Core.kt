@@ -440,8 +440,16 @@ object ScheduleLogic {
         return (targetMs - nowMs).coerceAtLeast(0L)
     }
 
-    fun dateKey(cal: Calendar): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).apply { timeZone = cal.timeZone }.format(cal.time)
+    /** v0.11.0: SimpleDateFormat 은 만드는 비용이 커서 스레드마다 하나만 만들어 쓴다 */
+    private val dateKeyFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
+    }
+
+    fun dateKey(cal: Calendar): String {
+        val f = dateKeyFormat.get()!!
+        f.timeZone = cal.timeZone
+        return f.format(cal.time)
+    }
 
     // 오늘 상태(state JSON) 도우미: date·veh·alerted(보낸 기준)·skipDate(오늘만 건너뜀)·done(오늘 끔)
     fun isSkippedToday(state: JSONObject, today: String): Boolean = state.optString("skipDate", "") == today

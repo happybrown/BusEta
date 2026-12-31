@@ -10,8 +10,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -30,8 +32,9 @@ class BusEtaApp : Application() {
         applyThemeMode(p.themeMode)
         Notify.ensureChannels(this)
         AlertWorker.ensurePeriodic(this)
-        // 앱이 window-start 로 깨어난 직후라면 그 작업을 취소하지 않도록 이미 있으면 그대로 둔다
-        AlertWorker.armNextWindow(this, keepExisting = true)
+        // 앱이 window-start 로 깨어난 직후라면 그 작업을 취소하지 않도록 이미 있으면 그대로 둔다.
+        // v0.11.0: 앱 프로세스 시작은 워커 때문에도 일어나므로 여기서는 즉시 확인(runNow)을 걸지 않는다
+        AlertWorker.armNextWindow(this, fromWorker = true, keepExisting = true)
     }
 
     companion object {
@@ -122,6 +125,15 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastLocTime", 0L)
         set(v) { sp.edit().putLong("lastLocTime", v).apply() }
 
+    /** 위치(위도·경도·시각)를 한 번의 edit 로 저장한다 (v0.11.0: apply 3번 → 1번) */
+    fun saveLocation(lat: Double, lng: Double, timeMs: Long) {
+        sp.edit()
+            .putFloat("lastLat", lat.toFloat())
+            .putFloat("lastLng", lng.toFloat())
+            .putLong("lastLocTime", timeMs)
+            .apply()
+    }
+
     /** 앱에서 마지막으로 도착판에 보여 준(선택한) 설정 id. 위젯이 같은 정류장을 유지하는 데 쓴다. */
     var lastHeroSettingId: String
         get() = sp.getString("lastHeroSettingId", "") ?: ""
@@ -139,7 +151,35 @@ class Prefs(context: Context) {
      */
     var geofenceActive: Boolean
         get() = sp.getBoolean("geofenceActive", false)
-        set(v) { sp.edit().putBoolean("geofenceActive", v).apply() }
+        set(v) { if (sp.getBoolean("geofenceActive", false) != v) sp.edit().putBoolean("geofenceActive", v).apply() }
+
+    /**
+     * v0.11.0: 마지막으로 성공한 지오펜스 등록 서명(대상·반경·시간대 끝·권한).
+     * 지금 계산한 서명과 같으면 Play 서비스 remove/add IPC 를 건너뛴다.
+     */
+    var geofenceSyncSignature: String
+        get() = sp.getString("geofenceSyncSig", "") ?: ""
+        set(v) { if ((sp.getString("geofenceSyncSig", "") ?: "") != v) sp.edit().putString("geofenceSyncSig", v).apply() }
+
+    /** v0.11.0: 15분 주기 AlertWorker 가 지금 걸려 있는지 (시간대 밖에서는 내려 둔다) */
+    var periodicArmed: Boolean
+        get() = sp.getBoolean("periodicArmed", false)
+        set(v) { if (sp.getBoolean("periodicArmed", false) != v) sp.edit().putBoolean("periodicArmed", v).apply() }
+
+    /** v0.11.0: 다음 시간대(window-start) 예약을 잡아 둔 시각(ms). 0 이면 예약 없음 */
+    var windowArmedAtMs: Long
+        get() = sp.getLong("windowArmedAtMs", 0L)
+        set(v) { if (sp.getLong("windowArmedAtMs", 0L) != v) sp.edit().putLong("windowArmedAtMs", v).apply() }
+
+    /** v0.11.0: 위젯(상세)에 마지막으로 그린 표시 서명. 같으면 updateAppWidget IPC 를 건너뛴다 */
+    var widgetRenderSigDetail: String
+        get() = sp.getString("widgetRenderSigDetail", "") ?: ""
+        set(v) { sp.edit().putString("widgetRenderSigDetail", v).apply() }
+
+    /** v0.11.0: 위젯(핵심)에 마지막으로 그린 표시 서명 */
+    var widgetRenderSigCompact: String
+        get() = sp.getString("widgetRenderSigCompact", "") ?: ""
+        set(v) { sp.edit().putString("widgetRenderSigCompact", v).apply() }
 
     /** 오늘 이탈 상태의 기준 날짜(YYYY-MM-DD). 날짜가 바뀌면 이탈 상태는 자동으로 만료된다. */
     private var exitedDate: String
@@ -182,15 +222,20 @@ class Prefs(context: Context) {
         ttsOn = ttsOn
     )
 
+    /** 전역 설정을 한 번의 edit 로 저장한다 (v0.11.0: 설정마다 apply 하던 것을 한 번에) */
     fun applyGlobalSettings(g: GlobalSettings) {
-        themeMode = g.themeMode
-        refreshSec = g.refreshSec
-        setAutoDisableRadius(if (g.locationOff) g.radiusM.coerceAtLeast(1000) else 0)
-        soundOn = g.soundOn
-        vibrateOn = g.vibrateOn
-        strongVibe = g.strongVibe
-        ttsOn = g.ttsOn
-        skipHolidays = g.skipHolidays
+        val radius = GlobalSettings.clampRadius(if (g.locationOff) g.radiusM.coerceAtLeast(1000) else 0)
+        sp.edit()
+            .putInt("themeMode", g.themeMode.coerceIn(0, 2))
+            .putInt("refreshSec", GlobalSettings.clampRefresh(g.refreshSec))
+            .putInt("radiusM", if (radius == 0) 2000 else radius)
+            .putBoolean("locationOff", radius > 0)
+            .putBoolean("soundOn", g.soundOn)
+            .putBoolean("vibrateOn", g.vibrateOn)
+            .putBoolean("strongVibe", g.strongVibe)
+            .putBoolean("ttsOn", g.ttsOn)
+            .putBoolean("skipHolidays", g.skipHolidays)
+            .apply()
     }
 
     private fun parseSettings(raw: String): MutableList<BusSetting>? {
@@ -289,7 +334,10 @@ class Prefs(context: Context) {
 
     fun putState(id: String, o: JSONObject) {
         synchronized(storeLock) {
-            sp.edit().putString(stateKey(id), o.toString()).apply()
+            val raw = o.toString()
+            // v0.11.0: 바뀐 내용이 없으면 다시 쓰지 않는다 (1~3분마다 같은 JSON 을 쓰던 것 생략)
+            if (sp.getString(stateKey(id), null) == raw) return
+            sp.edit().putString(stateKey(id), raw).apply()
         }
     }
 
@@ -348,8 +396,13 @@ class Prefs(context: Context) {
 
     fun setWidgetSnapshot(s: WidgetSnapshot?) {
         synchronized(storeLock) {
-            if (s == null) sp.edit().remove("widget_v1").apply()
-            else sp.edit().putString("widget_v1", s.toJson().toString()).apply()
+            if (s == null) {
+                if (sp.getString("widget_v1", null) != null) sp.edit().remove("widget_v1").apply()
+                return
+            }
+            val raw = s.toJson().toString()
+            if (sp.getString("widget_v1", null) == raw) return
+            sp.edit().putString("widget_v1", raw).apply()
         }
     }
 
@@ -560,7 +613,7 @@ class AlertActionReceiver : BroadcastReceiver() {
                 // 오늘 이탈(exitedIds)에 더한다 — 지오펜스 EXIT 와 같은 상태라 오늘 이 설정은 다시 알리지 않는다
                 p.applyGeofenceEvent(settingId, GeofenceLogic.Transition.EXIT, today)
                 cancelNotification(ctx, settingId)
-                try { GeofenceManager.sync(ctx.applicationContext) } catch (e: Exception) { }
+                try { GeofenceManager.sync(ctx.applicationContext, force = true) } catch (e: Exception) { }
             }
             ACTION_NEXT_BUS -> {
                 val key = AlertActionLogic.vehicleKey(
@@ -581,7 +634,7 @@ class AlertActionReceiver : BroadcastReceiver() {
                 p.putState(settingId, AlertActionLogic.todayOff(st, today))
                 cancelNotification(ctx, settingId)
                 AlertWorker.armNextWindow(ctx)
-                try { GeofenceManager.sync(ctx.applicationContext) } catch (e: Exception) { }
+                try { GeofenceManager.sync(ctx.applicationContext, force = true) } catch (e: Exception) { }
             }
         }
     }
@@ -609,17 +662,23 @@ class AlertActionReceiver : BroadcastReceiver() {
 /** 출퇴근 시간대와 1회 알림을 확인하는 백그라운드 작업 (설정 여러 개를 차례로 본다) */
 class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
-        val p = Prefs(applicationContext)
+        val app = applicationContext
+        val p = Prefs(app)
         // 시간대 시작 예약으로 깨운 실행인지 (그 실행만 자기 뒤에 다음 예약을 이어 붙인다)
         val fromWindow = inputData.getBoolean(KEY_WINDOW_START, false)
         // 알림이 꺼져 있어도 이 작업은 위젯을 갱신하므로 '마지막 자동 확인'은 항상 남긴다
         p.lastWorkerAt = System.currentTimeMillis()
+        // v0.10.0 에서 올라온 설치: 주기 작업은 실제로 걸려 있는데 기록(periodicArmed)이 없을 수 있다.
+        // 주기 작업이 깨운 실행이면 걸려 있는 것으로 맞춰 시간대 밖에서 내릴 수 있게 한다.
+        if (tags.contains(PERIODIC_WORK)) p.periodicArmed = true
         if (!p.enabled) {
             // v0.10.0: 전역 알림이 꺼져 있으면 시간대 밖과 같다 — GBIS 호출·위치 조회 없이 마지막 위젯 스냅샷만 유지하고
             // 지오펜스도 모두 내린다
-            WidgetUpdater.updateFromWorker(applicationContext, p, emptyMap(), null)
-            try { GeofenceManager.sync(applicationContext) } catch (e: Exception) { }
-            armNextWindow(applicationContext, fromWorker = fromWindow)
+            WidgetUpdater.updateFromWorker(app, p, emptyMap(), null)
+            try { GeofenceManager.sync(app, force = fromWindow) } catch (e: Exception) { }
+            armNextWindow(app, fromWorker = true, append = fromWindow)
+            // v0.11.0: 알림이 꺼져 있으면 15분 주기 작업도 내려 잠든다
+            finishWake(app, p, keep = false)
             return Result.success()
         }
         val now = Calendar.getInstance()
@@ -669,7 +728,7 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             // '다음 버스'로 오늘 건너뛴 차량이 1순위면 2순위(다음 차량)로 바꿔 판단하고,
             // 다른 차량이 1순위로 오면 그대로 다시 알린다.
             val arrival = rawArrival?.let {
-                AlertActionLogic.effectiveArrival(p.stateOf(s.id), today, it, minuteOfDay)
+                AlertActionLogic.effectiveArrival(st, today, it, minuteOfDay)
             }
 
             // ── 지금 1회 알림 ──
@@ -679,7 +738,7 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
                         .filter { OneOffLogic.shouldFire(it, arrival.predictTime1, nowMs) }
                         .minByOrNull { it.thresholdMin }
                     if (hit != null) {
-                        Notify.alert(applicationContext, p, s, arrival, hit.thresholdMin, oneOff = true)
+                        Notify.alert(app, p, s, arrival, hit.thresholdMin, oneOff = true)
                         activeOneOffs.remove(hit)
                         firedOneOffIds.add(hit.id)
                         oneOffDirty = true
@@ -697,13 +756,14 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
                 if (GeofenceLogic.isBlockedByRadius(exitedToday, s.id)) continue
             }
 
+            // v0.11.0: stateOf() 를 설정마다 한 번만 읽어 effectiveArrival·evaluate 에 그대로 넘긴다 (JSON 파싱 3회 → 1회)
             val outcome = AlertLogic.evaluate(
-                p.stateOf(s.id), today, s.enabled, arrival.vehId1, s.alertMins, arrival.predictTime1
+                st, today, s.enabled, arrival.vehId1, s.alertMins, arrival.predictTime1
             )
-            // 날짜가 바뀐 '다음 버스' 건너뛰기 기록은 여기서 정리한다
+            // 날짜가 바뀐 '다음 버스' 건너뛰기 기록은 여기서 정리한다 (바뀐 내용이 없으면 putState 가 쓰기를 건너뛴다)
             p.putState(s.id, AlertActionLogic.clearExpiredSkip(outcome.state, today))
             if (outcome.fireThreshold != null) {
-                Notify.alert(applicationContext, p, s, arrival, outcome.fireThreshold)
+                Notify.alert(app, p, s, arrival, outcome.fireThreshold)
             }
 
             val near = (s.alertMins.maxOrNull() ?: 20) + 5
@@ -721,10 +781,11 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         if (anyActive || pendingOneOff) {
             // REPLACE 를 쓰면 지금 실행 중인 이 작업 자체가 취소·인터럽트되어 뒤따르는 위젯 갱신이
             // 끊길 수 있다. APPEND_OR_REPLACE 로 이번 작업이 끝난 뒤 이어 돌게 한다.
-            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                "fast",
+            WorkManager.getInstance(app).enqueueUniqueWork(
+                FAST_WORK,
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 OneTimeWorkRequestBuilder<AlertWorker>()
+                    .setConstraints(NETWORK_CONNECTED)
                     .setInitialDelay(if (fast || pendingOneOff) 1L else 3L, TimeUnit.MINUTES)
                     .build()
             )
@@ -733,11 +794,15 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         // 홈 화면 위젯이 있으면 최신 도착 정보로 갱신한다.
         // 이번 주기에 이미 받은 정류장 목록(cache)을 재사용해 같은 정류장을 두 번 요청하지 않는다.
         // v0.10.0: 백그라운드 위치 조회가 없으므로 위젯에도 위치는 넘기지 않는다(저장 위치만 사용).
-        WidgetUpdater.updateFromWorker(applicationContext, p, cache, null)
+        WidgetUpdater.updateFromWorker(app, p, cache, null)
         // 시간대 시작 예약(window-start)으로 깨어났을 때 포함해 매 주기 지금 열린 시간대 기준으로
         // 지오펜스를 다시 맞춘다: 열린 시간대 정류장만 등록하고, 시간대가 끝났으면 모두 내린다.
-        try { GeofenceManager.sync(applicationContext) } catch (e: Exception) { }
-        armNextWindow(applicationContext, fromWorker = fromWindow)
+        // v0.11.0: 등록 집합이 직전과 같으면 IPC 를 건너뛰고, 시간대 시작처럼 상태가 바뀌는 순간만 강제한다.
+        try { GeofenceManager.sync(app, force = fromWindow) } catch (e: Exception) { }
+        armNextWindow(app, fromWorker = true, append = fromWindow)
+        // v0.11.0: 시간대 안이거나 1회 알림이 대기 중일 때만 15분 주기 작업을 유지하고, 아니면 내려 잠든다.
+        // 다음 시간대는 window-start 예약과 앱을 열었을 때의 확인이 깨운다.
+        finishWake(app, p, keep = WorkerWakeLogic.shouldKeepPeriodic(p.enabled, anyActive, pendingOneOff))
         return Result.success()
     }
 
@@ -745,15 +810,62 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         /** 다음 알림 시간대 시작에 맞춰 한 번 깨우는 작업 이름 */
         private const val WINDOW_WORK = "window-start"
 
+        /** 15분 주기 안전망 작업 이름 (v0.11.0: 시간대 밖에서는 내려 둔다) */
+        private const val PERIODIC_WORK = "periodic"
+
+        /** 시간대 안에서 1~3분 뒤 재확인하는 작업 이름 */
+        private const val FAST_WORK = "fast"
+
         /** 이 작업을 시간대 시작 예약이 깨웠는지 알려 주는 입력 값 */
         private const val KEY_WINDOW_START = "windowStart"
 
-        fun ensurePeriodic(ctx: Context) {
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
-                "periodic",
-                ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<AlertWorker>(15, TimeUnit.MINUTES).build()
-            )
+        /** 네트워크가 없을 때는 깨어나지 않는다 (헛된 HTTP·배터리 낭비 방지) */
+        private val NETWORK_CONNECTED: Constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        /**
+         * 15분 주기 안전망 작업 (v0.11.0).
+         * - 시간대 안에 설정이 있거나 1회 알림이 대기 중일 때만 걸려 있다. 시간대 밖에서는 워커가 끝날 때
+         *   [cancelPeriodic] 으로 내려 두어 15분마다 헛되이 깨지 않는다.
+         * - 네트워크가 있을 때만 깬다.
+         * - delayMinutes: 앱을 열 때는 0(바로 시작), 방금 돈 워커가 다시 걸 때는 15분 뒤로 두어 즉시 중복 실행을 피한다.
+         */
+        fun ensurePeriodic(ctx: Context, delayMinutes: Long = 0L) {
+            val app = ctx.applicationContext
+            try {
+                WorkManager.getInstance(app).enqueueUniquePeriodicWork(
+                    PERIODIC_WORK,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<AlertWorker>(15, TimeUnit.MINUTES)
+                        .setConstraints(NETWORK_CONNECTED)
+                        .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
+                        .build()
+                )
+                Prefs(app).periodicArmed = true
+            } catch (e: Exception) {
+                // WorkManager 를 못 쓰면 다음 시간대 예약(window-start)이 맡는다
+            }
+        }
+
+        /** 시간대 밖이 되어 15분 주기 작업을 내린다 */
+        fun cancelPeriodic(ctx: Context) {
+            val app = ctx.applicationContext
+            try { Prefs(app).periodicArmed = false } catch (e: Exception) { }
+            try { WorkManager.getInstance(app).cancelUniqueWork(PERIODIC_WORK) } catch (e: Exception) { }
+        }
+
+        /**
+         * 워커의 마지막 단계: 15분 주기 작업을 유지할지 내릴지 정한다.
+         * 상태 기록을 모두 마친 뒤에 부르므로 자기 자신을 취소해도 남은 작업이 끊기지 않는다.
+         */
+        private fun finishWake(app: Context, p: Prefs, keep: Boolean) {
+            try {
+                val armed = p.periodicArmed
+                // 워커가 방금 돌았으니 새로 거는 주기 작업은 15분 뒤에 시작해 즉시 중복 실행을 피한다
+                if (WorkerWakeLogic.shouldArmPeriodic(keep, armed)) ensurePeriodic(app, delayMinutes = 15L)
+                else if (WorkerWakeLogic.shouldSleepPeriodic(keep, armed)) cancelPeriodic(app)
+            } catch (e: Exception) { }
         }
 
         /**
@@ -761,8 +873,20 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
          * 15분 주기 작업만 믿으면 시간대가 막 시작된 뒤 최대 15분을 기다려야 해서,
          * 출근 직전처럼 짧은 기준(5·10분 전) 알림을 놓칠 수 있다.
          * 알림을 끄고 설정이 없으면 예약을 거둔다.
+         *
+         * v0.11.0: 같은 시각(±60초)에 이미 예약되어 있으면 다시 걸지 않고(WorkManager DB 쓰기·재예약 생략),
+         * 대신 지금 열린 시간대나 1회 알림이 있으면 워커를 바로 한 번 돌린다(주기 작업이 잠들어 있을 수 있어서).
+         *
+         * @param fromWorker 워커 자신의 후속 예약인지. true 면 즉시 확인을 걸지 않는다(무한 반복 방지).
+         * @param append     시간대 시작 예약으로 깨운 실행이 자기 뒤에 다음 예약을 이어 붙이는지.
          */
-        fun armNextWindow(ctx: Context, fromWorker: Boolean = false, keepExisting: Boolean = false) {
+        fun armNextWindow(
+            ctx: Context,
+            fromWorker: Boolean = false,
+            append: Boolean = false,
+            keepExisting: Boolean = false,
+            force: Boolean = false
+        ) {
             val app = ctx.applicationContext
             try {
                 val p = Prefs(app)
@@ -774,36 +898,60 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
                     ScheduleLogic.nextWindowStart(settings, now, p.skipHolidays, resting)
                 } else null
                 if (next == null) {
-                    if (!fromWorker) wm.cancelUniqueWork(WINDOW_WORK)
-                    return
+                    if (!fromWorker) {
+                        // 이미 예약이 없으면(0) WorkManager 에 묻지 않는다
+                        if (p.windowArmedAtMs != 0L || force) {
+                            wm.cancelUniqueWork(WINDOW_WORK)
+                            p.windowArmedAtMs = 0L
+                        }
+                    } else {
+                        p.windowArmedAtMs = 0L
+                    }
+                } else {
+                    val delayMs = ScheduleLogic.windowDelayMs(next, now)
+                    val targetMs = now.timeInMillis + delayMs
+                    val skip = !append && !keepExisting &&
+                        WorkerWakeLogic.shouldSkipArmWindow(force, p.windowArmedAtMs, targetMs)
+                    if (!skip) {
+                        // 시간대 예약으로 깨운 실행은 자기를 취소하지 않도록 자기 뒤에 이어 붙이고,
+                        // 앱 시작은 이미 잡힌 예약을 그대로 두고, 설정이 바뀐 경로만 새로 덮어쓴다
+                        val policy = when {
+                            append -> ExistingWorkPolicy.APPEND_OR_REPLACE
+                            keepExisting -> ExistingWorkPolicy.KEEP
+                            else -> ExistingWorkPolicy.REPLACE
+                        }
+                        wm.enqueueUniqueWork(
+                            WINDOW_WORK,
+                            policy,
+                            OneTimeWorkRequestBuilder<AlertWorker>()
+                                .setInputData(workDataOf(KEY_WINDOW_START to true))
+                                .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                                .build()
+                        )
+                        // KEEP 은 기존 예약이 있으면 그대로 두므로 기록하지 않는다
+                        if (!keepExisting) p.windowArmedAtMs = targetMs
+                    }
                 }
-                val delayMs = ScheduleLogic.windowDelayMs(next, now)
-                // 시간대 예약으로 깨운 실행은 자기를 취소하지 않도록 자기 뒤에 이어 붙이고,
-                // 앱 시작은 이미 잡힌 예약을 그대로 두고, 설정이 바뀐 경로만 새로 덮어쓴다
-                val policy = when {
-                    fromWorker -> ExistingWorkPolicy.APPEND_OR_REPLACE
-                    keepExisting -> ExistingWorkPolicy.KEEP
-                    else -> ExistingWorkPolicy.REPLACE
+                // 지금 열린 시간대나 1회 알림이 있으면 주기(15분)·다음 시간대를 기다리지 않고 바로 확인한다
+                if (!fromWorker) {
+                    try {
+                        val tctx = StopSelector.nowContext(now, p.skipHolidays)
+                        val open = WidgetGate.hasOpenWindow(p.enabled, settings, tctx, resting)
+                        val oneOff = WidgetGate.hasPendingOneOff(p.enabled, p.oneOffs(), settings, now.timeInMillis)
+                        if (WorkerWakeLogic.shouldRunNowAfterArm(false, open, oneOff)) runNow(app)
+                    } catch (e: Exception) { }
                 }
-                wm.enqueueUniqueWork(
-                    WINDOW_WORK,
-                    policy,
-                    OneTimeWorkRequestBuilder<AlertWorker>()
-                        .setInputData(workDataOf(KEY_WINDOW_START to true))
-                        .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-                        .build()
-                )
             } catch (e: Exception) {
                 // WorkManager 를 못 쓰면 15분 주기 작업이 계속 맡는다
             }
         }
 
-        /** 앱에서 1회 알림을 걸었을 때 바로 한 번 확인 */
+        /** 앱에서 1회 알림을 걸었을 때·설정이 바뀌었을 때 바로 한 번 확인 */
         fun runNow(ctx: Context) {
             WorkManager.getInstance(ctx).enqueueUniqueWork(
-                "fast",
+                FAST_WORK,
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
-                OneTimeWorkRequestBuilder<AlertWorker>().build()
+                OneTimeWorkRequestBuilder<AlertWorker>().setConstraints(NETWORK_CONNECTED).build()
             )
         }
     }

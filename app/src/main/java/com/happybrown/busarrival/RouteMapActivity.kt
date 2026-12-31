@@ -27,9 +27,6 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -95,8 +92,24 @@ class RouteMapActivity : StyledActivity() {
     private var unplacedHost: LinearLayout? = null
     private var unplacedWrap: LinearLayout? = null
     private var renderedStopKey = ""
+    private var renderedBusesKey = ""
     private var scrolledForDir: LiveRouteLogic.Direction? = null
     private var targetRow: View? = null
+
+    // ── 상태 줄 표시 캐시 (v0.11.0: 매초 바뀌는 값만 갱신하고, 매초 새로 계산·재할당하지 않는다) ──
+    private var busCountCache = 0
+    private var statusHhmm = ""
+    private var statusHhmmFor = Long.MIN_VALUE
+    private var lastStatusText = ""
+    private var lastStatusColor = Int.MIN_VALUE
+    private var lastStatusRetryVis = Int.MIN_VALUE
+
+    /** 지도 로딩 시간 초과 안내 (onDestroy 에서 콜백을 지운다) */
+    private val mapTimeoutRunnable = Runnable {
+        if (webView != null && !mapReady && mode == MODE_MAP) {
+            showMapError("지도를 불러오는 데 시간이 오래 걸려요")
+        }
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -420,11 +433,8 @@ class RouteMapActivity : StyledActivity() {
                 // 스크립트가 끝내 준비 신호를 보내지 않으면 오류 안내로 바꾼다
                 if (!mapReady && !mapTimeoutPosted) {
                     mapTimeoutPosted = true
-                    ui.postDelayed({
-                        if (webView != null && !mapReady && mode == MODE_MAP) {
-                            showMapError("지도를 불러오는 데 시간이 오래 걸려요")
-                        }
-                    }, 13000)
+                    ui.removeCallbacks(mapTimeoutRunnable)
+                    ui.postDelayed(mapTimeoutRunnable, 13000)
                 }
             }
 
@@ -638,7 +648,9 @@ class RouteMapActivity : StyledActivity() {
             renderedStopKey = stopKey
             buildDiagram(stops)
         }
-        updateDiagramBuses(stops)
+        val buses = LiveRouteLogic.busesFor(d, direction)
+        busCountCache = buses.size
+        updateDiagramBuses(stops, buses, force = forceRebuild)
         styleTabs()
         updateStatus()
         if (mode == MODE_MAP) pushMapData()
@@ -647,7 +659,6 @@ class RouteMapActivity : StyledActivity() {
     private fun updateStatus() {
         val d = data
         val now = System.currentTimeMillis()
-        val busCount = d?.let { LiveRouteLogic.busesFor(it, direction).size } ?: 0
         val text: String
         var errorOnly = false
         when {
@@ -658,14 +669,30 @@ class RouteMapActivity : StyledActivity() {
             lastError.isNotEmpty() -> text = "⚠ $lastError · 이전 정보 표시 중"
             d == null -> text = ""
             else -> {
-                val hhmm = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(lastUpdatedAt))
+                // 기준 시각 문자열은 갱신될 때만 만든다 (예전에는 1초 틱마다 SimpleDateFormat 을 새로 만들었다)
+                if (statusHhmmFor != lastUpdatedAt) {
+                    statusHhmmFor = lastUpdatedAt
+                    statusHhmm = WidgetText.clock(lastUpdatedAt)
+                }
                 val sec = Math.ceil((nextRefreshAt - now) / 1000.0).toInt().coerceAtLeast(0)
-                text = "🚌 운행 중 ${busCount}대 · $hhmm 기준 · ${sec}초 후 갱신"
+                text = "🚌 운행 중 ${busCountCache}대 · $statusHhmm 기준 · ${sec}초 후 갱신"
             }
         }
-        statusText.text = text
-        statusText.setTextColor(if (errorOnly) pal.coralSoftText else pal.dim)
-        statusRetry.visibility = if (errorOnly) View.VISIBLE else View.GONE
+        // 문구·색·버튼이 바뀔 때만 TextView 에 쓴다 (같은 글자를 매초 다시 setText 하지 않는다)
+        if (text != lastStatusText) {
+            lastStatusText = text
+            statusText.text = text
+        }
+        val color = if (errorOnly) pal.coralSoftText else pal.dim
+        if (color != lastStatusColor) {
+            lastStatusColor = color
+            statusText.setTextColor(color)
+        }
+        val retryVis = if (errorOnly) View.VISIBLE else View.GONE
+        if (retryVis != lastStatusRetryVis) {
+            lastStatusRetryVis = retryVis
+            statusRetry.visibility = retryVis
+        }
     }
 
     // ───────────────────────── 노선도 ─────────────────────────
@@ -673,6 +700,7 @@ class RouteMapActivity : StyledActivity() {
     private fun showDiagramPlaceholder(text: String) {
         diagramList.removeAllViews()
         busChipHosts.clear()
+        renderedBusesKey = ""
         unplacedHost = null
         unplacedWrap = null
         targetRow = null
@@ -685,6 +713,7 @@ class RouteMapActivity : StyledActivity() {
     private fun buildDiagram(stops: List<RouteStopPoint>) {
         diagramList.removeAllViews()
         busChipHosts.clear()
+        renderedBusesKey = ""
         unplacedHost = null
         unplacedWrap = null
         targetRow = null
@@ -807,10 +836,16 @@ class RouteMapActivity : StyledActivity() {
         }
     }
 
-    private fun updateDiagramBuses(stops: List<RouteStopPoint>) {
-        val d = data ?: return
-        val buses = LiveRouteLogic.busesFor(d, direction)
+    private fun updateDiagramBuses(stops: List<RouteStopPoint>, buses: List<LiveBus>, force: Boolean = false) {
         val byStop = LiveRouteLogic.busesByStopIndex(stops, buses)
+        // v0.11.0: 버스 위치·좌석이 직전과 같으면 칩 뷰를 다시 만들지 않는다 (20초마다 전체 재생성하던 것 생략)
+        val key = buildString {
+            for ((idx, list) in byStop) {
+                for (b in list) append(idx).append(':').append(b.vehId).append(':').append(b.remainSeat).append(':').append(b.density).append(';')
+            }
+        }
+        if (!force && key == renderedBusesKey) return
+        renderedBusesKey = key
         for ((idx, host) in busChipHosts) {
             host.removeAllViews()
             val list = byStop[idx] ?: continue
@@ -848,7 +883,8 @@ class RouteMapActivity : StyledActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        webView?.onResume()
+        // v0.11.0: 지도 보기일 때만 WebView 를 재개한다 (노선도 보기에서 숨은 WebView 의 JS 가 계속 돌지 않게)
+        if (mode == MODE_MAP) webView?.onResume()
         if (routeId.isNotEmpty() && loadingSeq == 0L) {
             val stale = lastUpdatedAt == 0L || System.currentTimeMillis() - lastUpdatedAt >= REFRESH_MS
             if (stale) refresh(false) else nextRefreshAt = lastUpdatedAt + REFRESH_MS
@@ -878,6 +914,7 @@ class RouteMapActivity : StyledActivity() {
     override fun onDestroy() {
         super.onDestroy()
         ui.removeCallbacks(ticker)
+        ui.removeCallbacks(mapTimeoutRunnable)
         webView?.let { wv ->
             try {
                 wv.stopLoading()

@@ -17,17 +17,25 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val pending = goAsync()
         val finished = AtomicBoolean(false)
-        val finish = {
-            if (finished.compareAndSet(false, true)) {
-                try { pending.finish() } catch (e: Exception) { }
-            }
-        }
+        val handler = Handler(Looper.getMainLooper())
+        val timeout = Runnable { finishOnce(pending, finished) }
         // Play 서비스 응답이 늦어도 브로드캐스트 제한 시간 안에 정리한다
-        Handler(Looper.getMainLooper()).postDelayed(finish, 8_000L)
+        handler.postDelayed(timeout, 8_000L)
         try {
-            GeofenceManager.sync(context.applicationContext) { finish() }
+            // 재부팅·앱 업데이트 뒤에는 Play 서비스 지오펜스가 지워졌을 수 있으므로 서명이 같아도 강제 재등록한다
+            GeofenceManager.sync(context.applicationContext, force = true) {
+                handler.removeCallbacks(timeout)
+                finishOnce(pending, finished)
+            }
         } catch (e: Exception) {
-            finish()
+            handler.removeCallbacks(timeout)
+            finishOnce(pending, finished)
+        }
+    }
+
+    private fun finishOnce(pending: BroadcastReceiver.PendingResult, finished: AtomicBoolean) {
+        if (finished.compareAndSet(false, true)) {
+            try { pending.finish() } catch (e: Exception) { }
         }
     }
 }
