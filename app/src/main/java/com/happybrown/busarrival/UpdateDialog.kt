@@ -123,7 +123,7 @@ class UpdateDialog(
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 notesContent.addView(row)
             }
-            column.addView(MaxHeightScrollView(activity, px(180)).apply {
+            column.addView(MaxHeightScrollView(activity, px(220)).apply {
                 isVerticalScrollBarEnabled = true
                 addView(notesContent)
             }, LinearLayout.LayoutParams(
