@@ -580,6 +580,7 @@ class MainActivity : StyledActivity() {
         renderQuickActions()
         updateBanner()
         stopsPanel.refresh(force = true)
+        AlertWorker.armNextWindow(applicationContext)
     }
 
     // ───────────────────────── 생명주기 ─────────────────────────

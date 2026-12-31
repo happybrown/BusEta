@@ -441,7 +441,7 @@ object ScheduleLogic {
     }
 
     fun dateKey(cal: Calendar): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(cal.time)
+        SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).apply { timeZone = cal.timeZone }.format(cal.time)
 
     // 오늘 상태(state JSON) 도우미: date·veh·alerted(보낸 기준)·skipDate(오늘만 건너뜀)·done(오늘 끔)
     fun isSkippedToday(state: JSONObject, today: String): Boolean = state.optString("skipDate", "") == today

@@ -155,10 +155,16 @@ class ScheduleLogicTest {
 
     @Test
     fun nextWindowIsTomorrowInsideWindow() {
-        // 2026-12-31(목) 08:00 → 내일 07:00 (1380분)
-        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2026, 12, 31, 8, 0), true)
+        // 2027-01-07(목) 08:00 → 내일(1/8 금) 07:00 (1380분). 공휴일이 아닌 날짜로 고정
+        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2027, 1, 7, 8, 0), true)
         assertEquals(1380, n?.minutesFromNow)
         assertEquals("내일", n?.dayLabel)
+    }
+
+    @Test
+    fun dateKeyUsesCalendarTimeZone() {
+        // KST 2026-12-31 00:30 은 UTC 로는 12-30 이지만, 달력의 시간대 기준으로 날짜를 낸다
+        assertEquals("2026-12-31", ScheduleLogic.dateKey(at(2026, 12, 31, 0, 30)))
     }
 
     @Test

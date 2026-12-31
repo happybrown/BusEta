@@ -173,6 +173,7 @@ class SettingsPanel(
         })
         alertCard.addView(host.switchRow("공휴일엔 알림 쉬기", "신정·설날·추석 같은 공휴일엔 알림을 보내지 않아요", prefs.skipHolidays) {
             prefs.skipHolidays = it
+            host.onGlobalSettingsChanged()
         })
         content.addView(alertCard, host.lpMatch(top = 14))
 
@@ -209,7 +210,7 @@ class SettingsPanel(
         if (batteryFree) {
             permCard.addView(permStatusRow("🔋", "배터리 최적화", true, null, okLabel = "제한 없음"))
         } else {
-            permCard.addView(permStatusRow("🔋", "배터리 최적화", false, "설정 열기") { openBatterySettings() })
+            permCard.addView(permStatusRow("🔋", "배터리 최적화", false, "설정 열기", offLabel = "제한 있음") { openBatterySettings() })
         }
         val lastAt = prefs.lastWorkerAt
         val lastText = if (lastAt <= 0L) "아직 없음"
@@ -277,7 +278,7 @@ class SettingsPanel(
 
     private fun permStatusRow(
         icon: String, label: String, ok: Boolean, actionLabel: String?,
-        okLabel: String = "허용됨", action: (() -> Unit)? = null
+        okLabel: String = "허용됨", offLabel: String = "꺼짐", action: (() -> Unit)? = null
     ): View {
         val pal = host.pal
         val row = LinearLayout(host).apply {
@@ -291,7 +292,7 @@ class SettingsPanel(
         if (ok) {
             row.addView(host.softPill(okLabel, pal.tealSoft, pal.tealSoftText, size = 12.5f))
         } else {
-            row.addView(host.softPill("꺼짐", pal.amberSoft, pal.amberSoftText, size = 12.5f))
+            row.addView(host.softPill(offLabel, pal.amberSoft, pal.amberSoftText, size = 12.5f))
             if (actionLabel != null && action != null) {
                 row.addView(
                     host.pill(actionLabel, pal.primary, pal.onPrimary, size = 12.5f, hPad = 12, vPad = 8, onClick = action),

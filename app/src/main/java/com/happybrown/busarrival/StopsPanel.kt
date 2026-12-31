@@ -375,6 +375,7 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
         prefs.putState(s.id, st)
         refresh(force = true)
         host.onSettingsChanged()
+        AlertWorker.armNextWindow(host.applicationContext)
     }
 
     private fun duplicate(s: BusSetting) {
