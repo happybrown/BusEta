@@ -880,8 +880,10 @@ object StopSelector {
 // ───────────────────────────── 백그라운드 위치 조회 최소화 ─────────────────────────────
 
 /**
- * 백그라운드 작업(AlertWorker)이 위치(LocationManager)를 꼭 필요할 때만 조회하도록 돕는 순수 판단.
- * 안드로이드 클래스에 기대지 않아 JVM 단위 테스트로 그대로 검증한다.
+ * 정류장 반경 판정을 돕는 순수 판단.
+ * v0.10.0 부터 AlertWorker(백그라운드)는 위치(LocationManager)를 전혀 조회하지 않는다.
+ * needsRadiusCheck 는 오늘 이탈(exitedIds) 차단을 적용할 조건인지 판단하는 데만 쓰고,
+ * farDistance 는 앱 포그라운드(내 위치 기준)와 저장해 둔 위치만 쓰는 위젯 판정에 쓴다.
  */
 object LocationGate {
     /**
@@ -913,26 +915,6 @@ object LocationGate {
         if (s.stationLat == 0.0 || s.stationLng == 0.0) return null
         val d = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
         return if (d > radiusM) d else null
-    }
-}
-
-/**
- * 필요할 때 한 번만 값을 구하는 지연 로더.
- * AlertWorker 가 한 주기 안에서 위치(LocationManager) 조회를 최대 한 번만 하도록 감싼다.
- */
-class LazyLoc(private val fetch: () -> Pair<Double, Double>?) {
-    private var loaded = false
-    private var value: Pair<Double, Double>? = null
-
-    /** 이미 불러왔을 때만 값. 아직 안 불러왔으면 조회를 유발하지 않고 null */
-    val loadedValue: Pair<Double, Double>? get() = if (loaded) value else null
-
-    fun get(): Pair<Double, Double>? {
-        if (!loaded) {
-            value = fetch()
-            loaded = true
-        }
-        return value
     }
 }
 

@@ -10,7 +10,7 @@ import org.junit.Test
  * 백그라운드 위치 조회 최소화 검증.
  * - Loc.cached: SharedPreferences 에 저장해 둔 마지막 위치만 계산한다 (LocationManager 를 쓰지 않는 순수 함수).
  * - LocationGate: 어떤 설정이 지금 반경 판정을 필요로 하는지.
- * - LazyLoc: 한 주기(실행) 안에서 위치 조회가 최대 한 번만 일어나는지.
+ * - v0.10.0: AlertWorker 의 백그라운드 위치 조회(LazyLoc·Loc.last)는 제거되어 0회다.
  */
 class LocationGateTest {
 
@@ -147,81 +147,8 @@ class LocationGateTest {
         assertFalse(LocationGate.needsRadiusCheck(true, false, false, night, 5, 60))
     }
 
-    // ── LazyLoc: 한 주기에 최대 한 번만 조회 ──
-
-    @Test
-    fun lazyLocFetchesAtMostOncePerRun() {
-        var calls = 0
-        val lazy = LazyLoc { calls += 1; 37.42 to 126.99 }
-        // 조회하지 않고 들여다보는 것만으로는 불리지 않는다
-        assertNull(lazy.loadedValue)
-        assertEquals(0, calls)
-        assertEquals(37.42 to 126.99, lazy.get())
-        assertEquals(37.42 to 126.99, lazy.get())
-        assertEquals(1, calls)
-        assertEquals(37.42 to 126.99, lazy.loadedValue)
-    }
-
-    @Test
-    fun lazyLocRemembersNullResult() {
-        var calls = 0
-        val lazy = LazyLoc { calls += 1; null }
-        assertNull(lazy.get())
-        assertNull(lazy.get())
-        assertEquals(1, calls)
-        assertNull(lazy.loadedValue)
-    }
-
-    /** AlertWorker 와 같은 순서(설정별 조건 확인 → 필요할 때만 LazyLoc.get)를 그대로 흉내 낸다 */
-    private fun runWorkerLoop(
-        settings: List<BusSetting>,
-        locationOff: Boolean,
-        holidayRest: Boolean,
-        restingToday: Boolean,
-        dayOfWeek: Int,
-        minuteOfDay: Int,
-        fetch: () -> Pair<Double, Double>?
-    ): Int {
-        var calls = 0
-        val lazy = LazyLoc { calls += 1; fetch() }
-        for (s in settings) {
-            if (!s.enabled) continue
-            val inWin = !holidayRest && ScheduleLogic.isInWindow(s.days, s.startMin, s.endMin, dayOfWeek, minuteOfDay)
-            if (!inWin) continue
-            if (restingToday) continue
-            if (LocationGate.needsRadiusCheck(locationOff, holidayRest, restingToday, s, dayOfWeek, minuteOfDay)) {
-                lazy.get()
-            }
-        }
-        return calls
-    }
-
-    @Test
-    fun workerMakesZeroLocationCallsOutsideActiveMonitoring() {
-        val s = setting()
-        val activeTime = 7 * 60 + 30
-        // 시간대 밖
-        assertEquals(0, runWorkerLoop(listOf(s), true, false, false, 3, 6 * 60) { 37.42 to 126.99 })
-        // 공휴일 휴식
-        assertEquals(0, runWorkerLoop(listOf(s), true, true, false, 3, activeTime) { 37.42 to 126.99 })
-        // 오늘 쉼 (오늘만 건너뛰기·오늘 끔)
-        assertEquals(0, runWorkerLoop(listOf(s), true, false, true, 3, activeTime) { 37.42 to 126.99 })
-        // 위치 기반 차단 꺼짐
-        assertEquals(0, runWorkerLoop(listOf(s), false, false, false, 3, activeTime) { 37.42 to 126.99 })
-        // 켜진 설정이 없음
-        assertEquals(0, runWorkerLoop(listOf(s.copy(enabled = false)), true, false, false, 3, activeTime) { 37.42 to 126.99 })
-        // 정류장 좌표가 없는 설정만 있음 (반경 판정 불가)
-        assertEquals(0, runWorkerLoop(listOf(setting(lat = 0.0, lng = 0.0)), true, false, false, 3, activeTime) { 37.42 to 126.99 })
-    }
-
-    @Test
-    fun workerMakesSingleLocationCallForMultipleActiveSettings() {
-        val a = setting(id = "a", startMin = 7 * 60, endMin = 9 * 60)
-        val b = setting(id = "b", startMin = 8 * 60, endMin = 10 * 60)
-        val evening = setting(id = "c", startMin = 18 * 60, endMin = 20 * 60)
-        // 화요일 08:30 — a·b 둘 다 반경 판정 필요, c 는 시간대 밖 → 조회는 한 번만
-        assertEquals(1, runWorkerLoop(listOf(evening, a, b), true, false, false, 3, 8 * 60 + 30) { 37.42 to 126.99 })
-    }
+    // v0.10.0: AlertWorker 의 백그라운드 위치 조회(LazyLoc·Loc.last)는 완전히 제거됐다.
+    // 워커가 위치를 0회 조회하는 보장은 GeofenceLogicTest 의 워커 루프 테스트에서 검증한다.
 
     // ── 반경 밖 거리 판정 (앱 화면·위젯 공용) ──
 

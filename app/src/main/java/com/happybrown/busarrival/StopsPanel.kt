@@ -377,6 +377,8 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
         refresh(force = true)
         host.onSettingsChanged()
         AlertWorker.armNextWindow(host.applicationContext)
+        // 오늘 쉼(restingIds)이 바뀌면 그 정류장의 지오펜스를 즉시 빼거나 다시 올린다
+        GeofenceManager.sync(host.applicationContext)
     }
 
     private fun duplicate(s: BusSetting) {
