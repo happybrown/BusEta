@@ -27,6 +27,7 @@ class SettingsPanel(
 ) {
     private lateinit var content: LinearLayout
     private var statusMessage: String = ""
+    private var previewIndex: Int = 0
 
     fun build(): View {
         val pal = host.pal
@@ -116,7 +117,7 @@ class SettingsPanel(
         })
         content.addView(radiusCard, host.lpMatch(top = 14))
 
-        // ── 알림 소리·진동 ──
+        // ── 알림 소리·진동·강한 진동·음성 안내 ──
         val alertCard = host.card(radiusDp = 24f)
         alertCard.addView(host.tv("알림", 16f, pal.text, true))
         alertCard.addView(host.switchRow("알림 받기", "끄면 도착 알림을 보내지 않아요", prefs.enabled) {
@@ -126,8 +127,46 @@ class SettingsPanel(
         alertCard.addView(host.switchRow("소리", "도착 알림에 소리를 울려요", prefs.soundOn) {
             prefs.soundOn = it
         })
-        alertCard.addView(host.switchRow("진동", "도착 알림에 진동을 울려요", prefs.vibrateOn) {
+        alertCard.addView(host.switchRow("진동", "도착 알림에 진동을 울려요 (끄면 소리만·무음으로 울려요)", prefs.vibrateOn) {
             prefs.vibrateOn = it
+            rebuild()
+        })
+        alertCard.addView(host.tv("진동 세기", 14.5f, if (prefs.vibrateOn) pal.text else pal.dim, true).apply {
+            setPadding(0, host.dp(12), 0, host.dp(2))
+        })
+        alertCard.addView(host.tv(
+            if (prefs.vibrateOn) "기본은 짧게 두 번, 강하게는 길게 세 번 울려요"
+            else "진동을 켜면 진동 세기를 고를 수 있어요",
+            12f, pal.dim
+        ).apply { setPadding(0, 0, 0, host.dp(8)) })
+        if (prefs.vibrateOn) {
+            alertCard.addView(chipRows(
+                listOf("기본" to 0, "강하게" to 1),
+                selected = if (prefs.strongVibe) 1 else 0,
+                columns = 2
+            ) { v ->
+                prefs.strongVibe = v == 1
+                rebuild()
+            })
+        }
+        alertCard.addView(host.switchRow(
+            "음성 안내 (루루 녹음)",
+            "도착 알림과 함께 루루가 직접 녹음한 안내 음성을 재생해요",
+            prefs.ttsOn
+        ) {
+            prefs.ttsOn = it
+            if (!it) VoiceAnnouncer.stop()
+        })
+        val testRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+        testRow.addView(host.pill("🔔 테스트 알림", pal.primarySoft, pal.primarySoftText, size = 13.5f, hPad = 10, vPad = 11) {
+            sendTestAlert()
+        }, host.lpWeight(1f))
+        testRow.addView(host.pill("🔊 미리 듣기", pal.surface2, pal.text, size = 13.5f, hPad = 10, vPad = 11) {
+            previewVoiceClip()
+        }, host.lpWeight(1f, start = 8))
+        alertCard.addView(testRow, host.lpMatch(top = 12))
+        alertCard.addView(host.tv("테스트 알림은 지금 설정한 소리·진동·음성 안내로 바로 한 번 울려요", 12f, pal.dim).apply {
+            setPadding(0, host.dp(8), 0, 0)
         })
         alertCard.addView(host.switchRow("공휴일엔 알림 쉬기", "신정·설날·추석 같은 공휴일엔 알림을 보내지 않아요", prefs.skipHolidays) {
             prefs.skipHolidays = it
@@ -242,11 +281,11 @@ class SettingsPanel(
         return row
     }
 
-    /** 선택지 칩들을 한 줄에 3개씩 배치 */
-    private fun chipRows(options: List<Pair<String, Int>>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
+    /** 선택지 칩들을 한 줄에 columns 개씩 배치 */
+    private fun chipRows(options: List<Pair<String, Int>>, selected: Int, columns: Int = 3, onSelect: (Int) -> Unit): LinearLayout {
         val pal = host.pal
         val box = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
-        val chunks = options.chunked(3)
+        val chunks = options.chunked(columns)
         for ((ci, chunk) in chunks.withIndex()) {
             val row = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
             for ((idx, pair) in chunk.withIndex()) {
@@ -267,12 +306,40 @@ class SettingsPanel(
                 row.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     .apply { if (idx < chunk.size - 1) marginEnd = host.dp(6) })
             }
-            for (i in chunk.size until 3) {
+            for (i in chunk.size until columns) {
                 row.addView(View(host), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = host.dp(6) })
             }
             box.addView(row, host.lpMatch(top = if (ci == 0) 0 else 6))
         }
         return box
+    }
+
+    // ───────── 음성 안내·테스트 알림 ─────────
+
+    /** 미리 듣기는 누를 때마다 준비된 7가지 안내 중 다음 클립을 들려준다 (첫 번째는 5분 전 안내) */
+    private fun previewVoiceClip() {
+        val clip = PREVIEW_CLIPS[previewIndex % PREVIEW_CLIPS.size]
+        previewIndex = (previewIndex + 1) % PREVIEW_CLIPS.size
+        VoiceAnnouncer.play(host, clip)
+        Toast.makeText(host, "🔊 ${CLIP_LABELS.getValue(clip)}", Toast.LENGTH_SHORT).show()
+    }
+
+    /** 지금 설정한 소리·진동·음성 안내로 실제 도착 알림을 바로 한 번 울려 본다 (같은 ID 지우고 다시 올리기 포함) */
+    private fun sendTestAlert() {
+        val runtimeOk = Build.VERSION.SDK_INT < 33 ||
+            host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!runtimeOk) {
+            Toast.makeText(host, "알림 권한을 먼저 허용해 주세요", Toast.LENGTH_SHORT).show()
+            host.requestNotifPermission()
+            return
+        }
+        if (!NotificationManagerCompat.from(host).areNotificationsEnabled()) {
+            Toast.makeText(host, "시스템 알림이 꺼져 있어요. 알림 설정에서 켜 주세요", Toast.LENGTH_SHORT).show()
+            host.openNotificationSettings()
+            return
+        }
+        Notify.alert(host, prefs, TEST_SETTING, TEST_ARRIVAL, threshold = 5, isRefresh = false)
+        Toast.makeText(host, "🔔 테스트 알림을 보냈어요", Toast.LENGTH_SHORT).show()
     }
 
     // ───────── 백업 파일 ─────────
@@ -348,5 +415,70 @@ class SettingsPanel(
     fun showStatus(msg: String) {
         statusMessage = msg
         if (::content.isInitialized) rebuild()
+    }
+
+    companion object {
+        private const val TEST_ALERT_ID = "__buseta_test__"
+
+        /** 테스트 알림용 가짜 도착 정보: 7007번 버스 · 5분 후 · 여유 23석 */
+        private val TEST_SETTING = BusSetting(
+            id = TEST_ALERT_ID,
+            routeId = "test",
+            routeNm = "7007",
+            directionLabel = "",
+            stationId = "test",
+            stationName = "테스트 정류장",
+            stationLat = 0.0,
+            stationLng = 0.0,
+            days = "",
+            startMin = 0,
+            endMin = 0,
+            alertMins = emptySet(),
+            enabled = false
+        )
+
+        private val TEST_ARRIVAL = Arrival(
+            routeId = "test",
+            routeNm = "7007",
+            routeDestName = "",
+            predictTime1 = 5,
+            predictTime2 = -1,
+            plateNo1 = "",
+            plateNo2 = "",
+            locationNo1 = 0,
+            locationNo2 = 0,
+            stationNm1 = "",
+            stationNm2 = "",
+            vehId1 = "",
+            vehId2 = "",
+            remainSeat1 = 23,
+            remainSeat2 = -1,
+            endBus1 = false,
+            endBus2 = false,
+            firstTime = "",
+            lastTime = "",
+            flag = ""
+        )
+
+        /** 미리 듣기 순서: 5분 전 → 곧 도착 → 10분 → 15분 → 20분 → 기본 → 만석 */
+        private val PREVIEW_CLIPS = listOf(
+            VoiceClipLogic.CLIP_5M,
+            VoiceClipLogic.CLIP_SOON,
+            VoiceClipLogic.CLIP_10M,
+            VoiceClipLogic.CLIP_15M,
+            VoiceClipLogic.CLIP_20M,
+            VoiceClipLogic.CLIP_DEFAULT,
+            VoiceClipLogic.CLIP_FULL
+        )
+
+        private val CLIP_LABELS = mapOf(
+            VoiceClipLogic.CLIP_SOON to "곧 도착 안내",
+            VoiceClipLogic.CLIP_5M to "5분 전 안내",
+            VoiceClipLogic.CLIP_10M to "10분 전 안내",
+            VoiceClipLogic.CLIP_15M to "15분 전 안내",
+            VoiceClipLogic.CLIP_20M to "20분 전 안내",
+            VoiceClipLogic.CLIP_DEFAULT to "기본 안내",
+            VoiceClipLogic.CLIP_FULL to "만석 안내"
+        )
     }
 }

@@ -91,6 +91,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("vibrateOn", true)
         set(v) { sp.edit().putBoolean("vibrateOn", v).apply() }
 
+    /** 진동을 더 길고 강하게 울리기 (기본 false) */
+    var strongVibe: Boolean
+        get() = sp.getBoolean("strongVibe", false)
+        set(v) { sp.edit().putBoolean("strongVibe", v).apply() }
+
+    /** 음성 안내: 도착 알림과 함께 미리 녹음한 음성 클립(루루 녹음)을 재생 (기본 false — 기존 사용자가 놀라지 않게) */
+    var ttsOn: Boolean
+        get() = sp.getBoolean("ttsOn", false)
+        set(v) { sp.edit().putBoolean("ttsOn", v).apply() }
+
     /** 공휴일(신정·설날·추석 등)엔 알림을 쉰다 */
     var skipHolidays: Boolean
         get() = sp.getBoolean("skipHolidays", true)
@@ -121,7 +131,9 @@ class Prefs(context: Context) {
         radiusM = if (locationOff) radiusM else 0,
         soundOn = soundOn,
         vibrateOn = vibrateOn,
-        skipHolidays = skipHolidays
+        skipHolidays = skipHolidays,
+        strongVibe = strongVibe,
+        ttsOn = ttsOn
     )
 
     fun applyGlobalSettings(g: GlobalSettings) {
@@ -130,6 +142,8 @@ class Prefs(context: Context) {
         setAutoDisableRadius(if (g.locationOff) g.radiusM.coerceAtLeast(1000) else 0)
         soundOn = g.soundOn
         vibrateOn = g.vibrateOn
+        strongVibe = g.strongVibe
+        ttsOn = g.ttsOn
         skipHolidays = g.skipHolidays
     }
 
@@ -303,42 +317,87 @@ class Prefs(context: Context) {
     }
 }
 
-/** 도착 알림 띄우기 (알림 채널·소리·진동 설정 반영) */
+/** 도착 알림 띄우기 (알림 채널·소리·진동·음성 안내 설정 반영) */
 object Notify {
-    private const val CHANNEL = "bus_alerts"
-    private const val CHANNEL_NOVIBE = "bus_alerts_novibe"
     private const val AMBER = 0xFFF59E0B.toInt()
 
+    /**
+     * 소리·진동·강한 진동 조합마다 알림 채널을 하나씩 만든다.
+     * 채널은 한 번 만든 뒤에는 소리·진동·패턴을 바꿀 수 없어서, 조합별로 따로 두어야
+     * "진동만" 에서 소리가 나거나 "소리만" 에서 진동이 울리지 않는다.
+     */
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL) == null) {
-            val ch = NotificationChannel(CHANNEL, "버스 도착 알림", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "출퇴근 시간대 버스가 도착하기 전에 알려주는 알림"
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 220, 140, 220)
-                enableLights(true)
-                lightColor = AMBER
+        createChannel(nm, AlertChannelPolicy.CH_SOUND_VIBE, "버스 도착 알림 (소리 + 진동)",
+            "도착 시간이 다가오면 소리와 진동으로 알려줘요", NotificationManager.IMPORTANCE_HIGH,
+            sound = true, vibrate = true, strong = false)
+        createChannel(nm, AlertChannelPolicy.CH_VIBE_ONLY, "버스 도착 알림 (진동만)",
+            "소리 없이 진동으로만 알려줘요", NotificationManager.IMPORTANCE_HIGH,
+            sound = false, vibrate = true, strong = false)
+        createChannel(nm, AlertChannelPolicy.CH_SOUND_ONLY, "버스 도착 알림 (소리만)",
+            "진동 없이 소리로만 알려줘요", NotificationManager.IMPORTANCE_HIGH,
+            sound = true, vibrate = false, strong = false)
+        createChannel(nm, AlertChannelPolicy.CH_SILENT, "버스 도착 알림 (무음)",
+            "소리와 진동 없이 알림 표시만 해요", NotificationManager.IMPORTANCE_LOW,
+            sound = false, vibrate = false, strong = false)
+        createChannel(nm, AlertChannelPolicy.CH_SOUND_VIBE_STRONG, "버스 도착 알림 (소리 + 강한 진동)",
+            "길고 강한 진동과 소리로 알려줘요", NotificationManager.IMPORTANCE_HIGH,
+            sound = true, vibrate = true, strong = true)
+        createChannel(nm, AlertChannelPolicy.CH_VIBE_ONLY_STRONG, "버스 도착 알림 (강한 진동만)",
+            "소리 없이 길고 강한 진동으로 알려줘요", NotificationManager.IMPORTANCE_HIGH,
+            sound = false, vibrate = true, strong = true)
+        // v0.7.0 이전에 쓰던 채널은 이제 쓰지 않는다. 시스템 알림 설정에 옛 채널이 남지 않게 정리한다.
+        for (legacy in AlertChannelPolicy.LEGACY_CHANNELS) {
+            try {
+                nm.deleteNotificationChannel(legacy)
+            } catch (e: Exception) {
+                // 이미 없거나 지울 수 없으면 그대로 둔다
             }
-            nm.createNotificationChannel(ch)
-        }
-        if (nm.getNotificationChannel(CHANNEL_NOVIBE) == null) {
-            val ch = NotificationChannel(CHANNEL_NOVIBE, "버스 도착 알림 (진동 없음)", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "소리만 울리는 버스 도착 알림"
-                enableVibration(false)
-                enableLights(true)
-                lightColor = AMBER
-            }
-            nm.createNotificationChannel(ch)
         }
     }
 
+    private fun createChannel(
+        nm: NotificationManager,
+        id: String,
+        name: String,
+        description: String,
+        importance: Int,
+        sound: Boolean,
+        vibrate: Boolean,
+        strong: Boolean
+    ) {
+        if (nm.getNotificationChannel(id) != null) return
+        val ch = NotificationChannel(id, name, importance).apply {
+            this.description = description
+            if (sound) {
+                // 기본 알림음. 소리 크기·무음은 시스템 알림 볼륨을 따른다
+                setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI, null)
+            } else {
+                setSound(null, null)
+            }
+            enableVibration(vibrate)
+            if (vibrate) vibrationPattern = AlertChannelPolicy.vibrationPattern(strong)
+            enableLights(true)
+            lightColor = AMBER
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    /**
+     * 도착 알림 하나를 올린다.
+     * - isRefresh = false (기준 도달·1회 알림): 같은 ID 의 옛 알림을 먼저 지우고 새로 올린다.
+     *   같은 ID 로 그대로 덮어쓰면 One UI / Android 12+ 가 새 알림으로 울려 주지 않는다.
+     *   소리·진동은 설정에 맞는 채널이, 음성 안내는 ttsOn 일 때 VoiceAnnouncer 가 맡는다.
+     * - isRefresh = true (알림 안 '새로고침' 버튼): 있던 자리에서 내용만 바꾸고 다시 울리지 않는다.
+     */
     fun alert(
         ctx: Context,
         p: Prefs,
         s: BusSetting,
         a: Arrival,
         threshold: Int = 0,
-        oneOff: Boolean = false
+        oneOff: Boolean = false,
+        isRefresh: Boolean = false
     ) {
         ensureChannels(ctx)
         val etaShort = when {
@@ -391,7 +450,7 @@ object Notify {
             flags
         )
 
-        val channel = if (p.soundOn && !p.vibrateOn) CHANNEL_NOVIBE else CHANNEL
+        val channel = AlertChannelPolicy.channelId(p.soundOn, p.vibrateOn, p.strongVibe)
         val b = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat_bus)
             .setColor(AMBER)
@@ -403,16 +462,32 @@ object Notify {
             .setAutoCancel(true)
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
+            .setOnlyAlertOnce(isRefresh)
             .setContentIntent(contentIntent)
             .addAction(0, "오늘 알림 끄기", todayOffIntent)
             .addAction(0, "새로고침", refreshIntent)
-        if (!p.soundOn) b.setSilent(true)
+        // 무음 채널에서만 알림 자체를 무음으로 표시한다.
+        // (예전처럼 소리만 끌 때 setSilent(true) 를 쓰면 진동까지 죽어서 진동만 모드가 동작하지 않았다)
+        if (channel == AlertChannelPolicy.CH_SILENT) b.setSilent(true)
 
+        val id = AlertChannelPolicy.notificationId(s.id)
         try {
-            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .notify(s.id.hashCode(), b.build())
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!isRefresh) {
+                // 기준마다 새 heads-up·소리·진동이 울리도록 같은 ID 의 옛 알림을 먼저 지운다
+                nm.cancel(id)
+            }
+            nm.notify(id, b.build())
         } catch (e: SecurityException) {
             // 알림 권한이 없으면 조용히 넘어간다
+        }
+
+        // 음성 안내(루루 녹음 클립)는 실제 기준 알림·1회 알림에서만 재생한다 (새로고침 버튼은 조용히)
+        if (p.ttsOn && !isRefresh) {
+            VoiceAnnouncer.play(
+                ctx,
+                VoiceClipLogic.selectClipName(a.predictTime1, threshold, a.remainSeat1)
+            )
         }
     }
 }
@@ -439,7 +514,7 @@ class AlertActionReceiver : BroadcastReceiver() {
                         if (s != null) {
                             val a = Gbis.arrivals(s.stationId).firstOrNull { it.routeId == s.routeId }
                             if (a != null) {
-                                Notify.alert(ctx, p, s, a)
+                                Notify.alert(ctx, p, s, a, isRefresh = true)
                                 p.setWidgetSnapshot(WidgetSnapshot.fromFetch(p.widgetSnapshot(), s, a, System.currentTimeMillis()))
                                 WidgetUpdater.updateAllWidgets(ctx)
                             }

@@ -73,7 +73,9 @@ data class GlobalSettings(
     val radiusM: Int = 2000,         // 자동 끄기 반경(m)
     val soundOn: Boolean = true,     // 알림 소리
     val vibrateOn: Boolean = true,   // 알림 진동
-    val skipHolidays: Boolean = true // 공휴일엔 알림 쉬기
+    val skipHolidays: Boolean = true, // 공휴일엔 알림 쉬기
+    val strongVibe: Boolean = false, // 강한 진동 (길게 세 번)
+    val ttsOn: Boolean = false       // 음성 안내 (루루 녹음 클립 재생)
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("themeMode", themeMode)
@@ -83,6 +85,8 @@ data class GlobalSettings(
         put("soundOn", soundOn)
         put("vibrateOn", vibrateOn)
         put("skipHolidays", skipHolidays)
+        put("strongVibe", strongVibe)
+        put("ttsOn", ttsOn)
     }
 
     companion object {
@@ -108,7 +112,9 @@ data class GlobalSettings(
             radiusM = clampRadius(o.optInt("radiusM", 2000)),
             soundOn = o.optBoolean("soundOn", true),
             vibrateOn = o.optBoolean("vibrateOn", true),
-            skipHolidays = o.optBoolean("skipHolidays", true)
+            skipHolidays = o.optBoolean("skipHolidays", true),
+            strongVibe = o.optBoolean("strongVibe", false),
+            ttsOn = o.optBoolean("ttsOn", false)
         )
     }
 }
