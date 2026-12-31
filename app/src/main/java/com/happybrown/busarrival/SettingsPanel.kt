@@ -584,6 +584,7 @@ class SettingsPanel(
         host.onSettingsChanged()
         // 가져온 설정을 위젯에도 바로 반영한다 (W5)
         WidgetUpdater.notifySettingsChanged(host.applicationContext)
+        GeofenceManager.sync(host.applicationContext)
         AlertWorker.armNextWindow(host.applicationContext)
     }
 

@@ -132,6 +132,45 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastWorkerAt", 0L)
         set(v) { sp.edit().putLong("lastWorkerAt", v).apply() }
 
+    /**
+     * v0.9.0: Google Play 서비스 지오펜스 등록이 살아 있는지.
+     * true 이면 AlertWorker 는 백그라운드에서 위치(LocationManager)를 전혀 묻지 않고
+     * GeofenceReceiver 가 기록한 오늘 이탈 상태(exitedIds)만 본다.
+     * Play 서비스를 못 쓰거나 권한이 없어 등록에 실패하면 false 로 두어 기존 위치 폴링으로 폴백한다.
+     */
+    var geofenceActive: Boolean
+        get() = sp.getBoolean("geofenceActive", false)
+        set(v) { sp.edit().putBoolean("geofenceActive", v).apply() }
+
+    /** 오늘 이탈 상태의 기준 날짜(YYYY-MM-DD). 날짜가 바뀌면 이탈 상태는 자동으로 만료된다. */
+    private var exitedDate: String
+        get() = sp.getString("exitedDate", "") ?: ""
+        set(v) { sp.edit().putString("exitedDate", v).apply() }
+
+    /** 오늘 정류장 반경 밖으로 나가 알림을 쉬는 설정 id 집합 */
+    private var exitedIds: Set<String>
+        get() = sp.getStringSet("exitedIds", emptySet())?.toSet() ?: emptySet()
+        set(v) { sp.edit().putStringSet("exitedIds", v.toSet()).apply() }
+
+    /** 저장해 둔 이탈 상태(날짜 + id 집합) */
+    fun exitedState(): GeofenceLogic.ExitedState = GeofenceLogic.ExitedState(exitedDate, exitedIds)
+
+    /** 지오펜스 이벤트 하나를 오늘 이탈 상태에 반영한다 (읽기-수정-쓰기를 잠금 안에서 한 번에) */
+    fun applyGeofenceEvent(
+        settingId: String,
+        transition: GeofenceLogic.Transition,
+        today: String
+    ): GeofenceLogic.ExitedState {
+        synchronized(storeLock) {
+            val next = GeofenceLogic.applyEvent(exitedState(), today, settingId, transition)
+            sp.edit()
+                .putString("exitedDate", next.date)
+                .putStringSet("exitedIds", next.ids.toSet())
+                .apply()
+            return next
+        }
+    }
+
     fun globalSettings(): GlobalSettings = GlobalSettings(
         themeMode = themeMode,
         refreshSec = refreshSec,
@@ -568,7 +607,10 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         val settings = p.loadSettings()
         // 자동 반경 판정에는 신선한(5분 이내) 위치만 쓴다. 오래된 위치 한 번으로 알림을 건너뛰지 않게 한다.
         // 위치 조회(LocationManager)는 반경 판정이 정말 필요한 설정이 나올 때 한 번만 한다.
+        // v0.9.0: 지오펜스가 살아 있으면(geofenceActive) 이 조회 자체를 하지 않고 오늘 이탈 상태만 본다.
         val freshLoc = LazyLoc { Loc.last(applicationContext, p, Loc.FRESH_MS) }
+        val geofenceActive = p.geofenceActive
+        val exitedToday = GeofenceLogic.exitedToday(p.exitedState(), today)
         val cache = HashMap<String, List<Arrival>?>()
 
         var anyActive = false
@@ -626,8 +668,15 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             // (예전처럼 그날 하루 알림을 영구 종료하지 않는다 — 오래된 위치 한 번으로 하루 알림이 죽을 수 있었다)
             // 시간대 밖·공휴일·오늘 쉼·위치 차단 꺼짐·좌표 없음이면 여기까지 오지 않아 위치를 묻지 않는다.
             if (LocationGate.needsRadiusCheck(p.locationOff, holidayRest, restingToday, s, dow, minuteOfDay)) {
-                val loc = freshLoc.get()
-                if (LocationGate.farDistance(s, loc, p.autoDisableRadiusM) != null) continue
+                // 지오펜스가 살아 있으면 위치를 묻지 않고 지오펜스 이벤트가 남긴 오늘 이탈 상태만 본다.
+                // 지오펜스를 못 쓰는 환경에서만 기존처럼 신선한 마지막 위치로 거리를 잰다.
+                val blocked = GeofenceLogic.isBlockedByRadius(
+                    geofenceActive = geofenceActive,
+                    exitedToday = exitedToday,
+                    settingId = s.id,
+                    poll = { LocationGate.farDistance(s, freshLoc.get(), p.autoDisableRadiusM) != null }
+                )
+                if (blocked) continue
             }
 
             val outcome = AlertLogic.evaluate(

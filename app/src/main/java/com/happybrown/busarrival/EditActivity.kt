@@ -694,6 +694,8 @@ class EditActivity : StyledActivity() {
         prefs.saveSettings(list)
         // 저장한 설정이 위젯에 바로 반영되게 한다 (W5)
         WidgetUpdater.notifySettingsChanged(this)
+        // 정류장 좌표·켜짐이 바뀌었으니 지오펜스도 다시 등록한다 (v0.9.0)
+        GeofenceManager.sync(applicationContext)
         // 새 시간대가 생겼거나 시각이 바뀌었으면 다음 시간대 시작 예약도 다시 잡는다
         AlertWorker.armNextWindow(this)
         Toast.makeText(this, "저장했어요", Toast.LENGTH_SHORT).show()
