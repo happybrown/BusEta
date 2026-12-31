@@ -321,9 +321,14 @@ class PerfLogicTest {
 
     @Test
     fun widgetClockReusesFormatterAcrossCalls() {
-        val t = cal(2027, 1, 5, 8, 4).timeInMillis
-        val expected = String.format(java.util.Locale.KOREA, "%02d:%02d", 8, 4)
-        assertEquals(expected, WidgetText.clock(t))
-        assertEquals(expected, WidgetText.clock(t + 59_000L))
+        // 실행 환경(CI=UTC, 기기=KST)의 기본 시간대와 무관하게 같은 결과가 나오도록 기본 시간대로 시각을 만든다
+        val c = Calendar.getInstance().apply {
+            set(2027, 0, 5, 8, 4, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val t = c.timeInMillis
+        assertEquals("08:04", WidgetText.clock(t))
+        assertEquals("08:04", WidgetText.clock(t + 59_000L))
+        assertEquals("08:05", WidgetText.clock(t + 60_000L))
     }
 }
