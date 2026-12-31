@@ -504,6 +504,7 @@ data class WidgetSnapshot(
     val stationNm1: String = "",
     val remainSeat1: Int = -1,
     val nextMin2: Int = -1,
+    val nextSeat2: Int = -1,
     val status: String = "",
     val updatedAt: Long = 0L,
     val lastAttemptAt: Long = 0L,
@@ -514,6 +515,7 @@ data class WidgetSnapshot(
     val lastGoodLocationNo1: Int = 0,
     val lastGoodStationNm1: String = "",
     val lastGoodNextMin2: Int = -1,
+    val lastGoodNextSeat2: Int = -1,
     val lastGoodAt: Long = 0L
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -527,6 +529,7 @@ data class WidgetSnapshot(
         put("stationNm1", stationNm1)
         put("remainSeat1", remainSeat1)
         put("nextMin2", nextMin2)
+        put("nextSeat2", nextSeat2)
         put("status", status)
         put("updatedAt", updatedAt)
         put("lastAttemptAt", lastAttemptAt)
@@ -537,6 +540,7 @@ data class WidgetSnapshot(
         put("lastGoodLocationNo1", lastGoodLocationNo1)
         put("lastGoodStationNm1", lastGoodStationNm1)
         put("lastGoodNextMin2", lastGoodNextMin2)
+        put("lastGoodNextSeat2", lastGoodNextSeat2)
         put("lastGoodAt", lastGoodAt)
     }
 
@@ -554,6 +558,7 @@ data class WidgetSnapshot(
                 stationNm1 = o.optString("stationNm1"),
                 remainSeat1 = o.optInt("remainSeat1", -1),
                 nextMin2 = o.optInt("nextMin2", -1),
+                nextSeat2 = o.optInt("nextSeat2", -1),
                 status = o.optString("status"),
                 updatedAt = o.optLong("updatedAt", 0L),
                 lastAttemptAt = o.optLong("lastAttemptAt", 0L),
@@ -564,6 +569,7 @@ data class WidgetSnapshot(
                 lastGoodLocationNo1 = o.optInt("lastGoodLocationNo1", 0),
                 lastGoodStationNm1 = o.optString("lastGoodStationNm1"),
                 lastGoodNextMin2 = o.optInt("lastGoodNextMin2", -1),
+                lastGoodNextSeat2 = o.optInt("lastGoodNextSeat2", -1),
                 lastGoodAt = o.optLong("lastGoodAt", 0L)
             )
         }
@@ -595,6 +601,7 @@ data class WidgetSnapshot(
                     lastGoodLocationNo1 = if (same) prev!!.lastGoodLocationNo1 else 0,
                     lastGoodStationNm1 = if (same) prev!!.lastGoodStationNm1 else "",
                     lastGoodNextMin2 = if (same) prev!!.lastGoodNextMin2 else -1,
+                    lastGoodNextSeat2 = if (same) prev!!.lastGoodNextSeat2 else -1,
                     lastGoodAt = if (same) prev!!.lastGoodAt else 0L
                 )
             }
@@ -606,11 +613,12 @@ data class WidgetSnapshot(
                     stationName = s.stationName, directionLabel = s.directionLabel,
                     etaMin = a.predictTime1, locationNo1 = a.locationNo1, stationNm1 = a.stationNm1,
                     remainSeat1 = a.remainSeat1, nextMin2 = a.predictTime2,
+                    nextSeat2 = a.remainSeat2,
                     status = EtaLogic.statusKey(st),
                     updatedAt = now, lastAttemptAt = now, error = "", refreshing = false,
                     lastGoodEtaMin = a.predictTime1, lastGoodRemainSeat1 = a.remainSeat1,
                     lastGoodLocationNo1 = a.locationNo1, lastGoodStationNm1 = a.stationNm1,
-                    lastGoodNextMin2 = a.predictTime2, lastGoodAt = now
+                    lastGoodNextMin2 = a.predictTime2, lastGoodNextSeat2 = a.remainSeat2, lastGoodAt = now
                 )
             }
             return WidgetSnapshot(
@@ -624,6 +632,7 @@ data class WidgetSnapshot(
                 lastGoodLocationNo1 = if (same) prev!!.lastGoodLocationNo1 else 0,
                 lastGoodStationNm1 = if (same) prev!!.lastGoodStationNm1 else "",
                 lastGoodNextMin2 = if (same) prev!!.lastGoodNextMin2 else -1,
+                lastGoodNextSeat2 = if (same) prev!!.lastGoodNextSeat2 else -1,
                 lastGoodAt = if (same) prev!!.lastGoodAt else 0L
             )
         }

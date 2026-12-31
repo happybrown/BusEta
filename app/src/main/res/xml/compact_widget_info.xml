@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 버스에타 · 핵심 (2×1 / 가로로 늘려 3×1): 노선 · 도착 시간 · 빈좌석만 담은 작은 위젯 -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_desc_compact"
+    android:initialLayout="@layout/widget_buseta_compact"
+    android:minHeight="56dp"
+    android:minResizeHeight="48dp"
+    android:minResizeWidth="110dp"
+    android:minWidth="120dp"
+    android:previewLayout="@layout/widget_buseta_compact"
+    android:resizeMode="horizontal"
+    android:targetCellHeight="1"
+    android:targetCellWidth="2"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />
