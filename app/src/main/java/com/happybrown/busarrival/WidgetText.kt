@@ -17,8 +17,13 @@ object WidgetText {
     const val EMPTY_STATION = "정류장을 추가하고 도착 시간을 확인하세요"
     const val EMPTY_HINT = "탭하면 앱이 열려요"
 
+    /** v0.11.0: 위젯·화면이 매번 새로 만들지 않게 스레드마다 포매터 하나를 재사용한다 */
+    private val clockFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.KOREA)
+    }
+
     /** "10:24" — 기준 시각 표시 */
-    fun clock(ms: Long): String = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(ms))
+    fun clock(ms: Long): String = clockFormat.get()!!.format(Date(ms))
 
     /**
      * 상세 위젯 큰 ETA 글자 크기(sp).

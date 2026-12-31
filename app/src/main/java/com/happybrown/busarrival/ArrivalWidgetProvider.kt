@@ -10,7 +10,9 @@ import android.content.res.Configuration
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -26,7 +28,8 @@ import java.util.concurrent.Executors
  */
 class ArrivalWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetUpdater.updateAllWidgets(context)
+        // 위젯이 새로 놓였거나 런처가 다시 그릴 때는 내용이 같아도 반드시 그린다 (v0.11.0)
+        WidgetUpdater.updateAllWidgets(context, force = true)
         WidgetUpdater.enqueueRefresh(context, showRefreshing = false)
     }
 
@@ -48,7 +51,7 @@ class ArrivalWidgetProvider : AppWidgetProvider() {
  */
 class CompactWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetUpdater.updateAllWidgets(context)
+        WidgetUpdater.updateAllWidgets(context, force = true)
         WidgetUpdater.enqueueRefresh(context, showRefreshing = false)
     }
 
@@ -107,21 +110,32 @@ object WidgetUpdater {
     fun hasWidgets(ctx: Context): Boolean =
         detailWidgetIds(ctx).isNotEmpty() || compactWidgetIds(ctx).isNotEmpty()
 
-    /** 두 위젯 모두 같은 스냅샷에서 다시 그린다 */
-    fun updateAllWidgets(ctx: Context) {
+    /** 두 위젯 모두 같은 스냅샷에서 다시 그린다. v0.11.0: 그릴 내용이 직전과 같으면 updateAppWidget IPC 를 건너뛴다(force 제외) */
+    fun updateAllWidgets(ctx: Context, force: Boolean = false) {
         try {
             val detailIds = detailWidgetIds(ctx)
             val compactIds = compactWidgetIds(ctx)
             if (detailIds.isEmpty() && compactIds.isEmpty()) return
             val mgr = AppWidgetManager.getInstance(ctx)
             val p = Prefs(ctx)
+            val now = System.currentTimeMillis()
+            val night = isNight(ctx)
+            val display = WidgetText.resolve(p.widgetSnapshot(), now)
             if (detailIds.isNotEmpty()) {
-                val detail = buildDetailViews(ctx, p)
-                for (id in detailIds) mgr.updateAppWidget(id, detail)
+                val sig = WidgetSnapshotDiff.signature(night, display)
+                if (WidgetSnapshotDiff.shouldUpdate(force, p.widgetRenderSigDetail, sig)) {
+                    val detail = buildDetailViews(ctx, display, night)
+                    for (id in detailIds) mgr.updateAppWidget(id, detail)
+                    p.widgetRenderSigDetail = sig
+                }
             }
             if (compactIds.isNotEmpty()) {
-                val compact = buildCompactViews(ctx, p)
-                for (id in compactIds) mgr.updateAppWidget(id, compact)
+                val sig = WidgetSnapshotDiff.signature(night, display)
+                if (WidgetSnapshotDiff.shouldUpdate(force, p.widgetRenderSigCompact, sig)) {
+                    val compact = buildCompactViews(ctx, display, night)
+                    for (id in compactIds) mgr.updateAppWidget(id, compact)
+                    p.widgetRenderSigCompact = sig
+                }
             }
         } catch (e: Exception) {
             // 위젯 갱신 실패는 앱 동작에 영향을 주지 않는다
@@ -129,10 +143,10 @@ object WidgetUpdater {
     }
 
     /** 메인 스레드에서 위젯 binder 호출을 하지 않도록 백그라운드에서 그린다 */
-    fun updateAllWidgetsAsync(ctx: Context) {
+    fun updateAllWidgetsAsync(ctx: Context, force: Boolean = false) {
         val app = ctx.applicationContext
         try {
-            exec.execute { updateAllWidgets(app) }
+            exec.execute { updateAllWidgets(app, force) }
         } catch (e: Exception) {
             // 실행기가 종료된 경우 등은 무시
         }
@@ -174,7 +188,12 @@ object WidgetUpdater {
         if (showRefreshing) markRefreshing(app, System.currentTimeMillis())
         try {
             val req = OneTimeWorkRequestBuilder<WidgetRefreshWorker>()
-                .apply { if (manual) setInputData(workDataOf(KEY_MANUAL to true)) }
+                .apply {
+                    if (manual) setInputData(workDataOf(KEY_MANUAL to true))
+                    // v0.11.0: 자동(refreshIfPresent·onUpdate·설정 변경) 갱신은 네트워크가 있을 때만 돈다.
+                    // 사용자가 직접 누른 ↻(manual)는 바로 시도해 결과(성공/실패)를 즉시 보여 준다.
+                    else setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                }
                 .build()
             WorkManager.getInstance(app).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, req)
         } catch (e: Exception) {
@@ -229,7 +248,7 @@ object WidgetUpdater {
         // 없으면 GBIS 도착 API 호출 0회 — 마지막 저장 스냅샷만 그대로 그린다.
         // manual == true(사용자 ↻ 탭)와 앱 포그라운드 조회는 시간대와 무관하게 즉시 조회한다.
         if (shouldSkipAuto(p, settings, now, manual)) {
-            updateAllWidgets(app)
+            updateAllWidgets(app, force = manual)
             return
         }
         // 위젯 갱신은 백그라운드에서 돌므로 LocationManager 를 부르지 않고 저장해 둔 위치만 쓴다
@@ -237,14 +256,14 @@ object WidgetUpdater {
         val prev = p.widgetSnapshot()
         if (s == null) {
             p.setWidgetSnapshot(null)
-            updateAllWidgets(app)
+            updateAllWidgets(app, force = manual)
             return
         }
         // 사용자가 직접 누른 새로고침(manual)은 앱의 수동 새로고침처럼 반경 밖이어도 실제 정보를 받는다
         val snap = (if (manual) null else farSnapshot(p, s, prev, now, null))
-            ?: fetchSnapshot(app, s, prev, now)
+            ?: fetchSnapshot(app, s, prev, now, fresh = manual)
         p.setWidgetSnapshot(snap)
-        updateAllWidgets(app)
+        updateAllWidgets(app, force = manual)
     }
 
     /**
@@ -269,9 +288,9 @@ object WidgetUpdater {
         return WidgetGate.shouldSkipAutoRefresh(manual, open, oneOff)
     }
 
-    private fun fetchSnapshot(ctx: Context, s: BusSetting, prev: WidgetSnapshot?, now: Long): WidgetSnapshot =
+    private fun fetchSnapshot(ctx: Context, s: BusSetting, prev: WidgetSnapshot?, now: Long, fresh: Boolean = false): WidgetSnapshot =
         try {
-            val a = Gbis.arrivals(s.stationId).firstOrNull { it.routeId == s.routeId }
+            val a = Gbis.arrivals(s.stationId, fresh = fresh).firstOrNull { it.routeId == s.routeId }
             WidgetSnapshot.fromFetch(prev, s, a, now, if (a == null) "지금은 이 노선 도착 정보가 없어요" else "")
         } catch (e: Exception) {
             WidgetSnapshot.fromFetch(prev, s, null, now, "도착 정보를 불러오지 못했어요")
@@ -357,8 +376,10 @@ object WidgetUpdater {
         }
     }
 
-    fun buildDetailViews(ctx: Context, p: Prefs): RemoteViews {
-        val night = isNight(ctx)
+    fun buildDetailViews(ctx: Context, p: Prefs): RemoteViews =
+        buildDetailViews(ctx, WidgetText.resolve(p.widgetSnapshot(), System.currentTimeMillis()), isNight(ctx))
+
+    private fun buildDetailViews(ctx: Context, d: WidgetDisplay, night: Boolean): RemoteViews {
         val rv = RemoteViews(ctx.packageName, R.layout.widget_buseta)
 
         val brand = if (night) 0xFFFBBF24.toInt() else 0xFFB45309.toInt()
@@ -383,8 +404,6 @@ object WidgetUpdater {
         rv.setInt(R.id.widget_type, "setBackgroundResource", if (night) R.drawable.widget_chip_dark else R.drawable.widget_chip_light)
         rv.setTextColor(R.id.widget_type, chipText)
         rv.setInt(R.id.widget_divider, "setBackgroundColor", divider)
-
-        val d = WidgetText.resolve(p.widgetSnapshot(), System.currentTimeMillis())
 
         rv.setTextViewText(R.id.widget_route, d.routeDetail)
         if (d.routeType != null) {
@@ -420,8 +439,10 @@ object WidgetUpdater {
 
     // ───────────────────────────── 핵심 위젯 (2×1 / 3×1) ─────────────────────────────
 
-    fun buildCompactViews(ctx: Context, p: Prefs): RemoteViews {
-        val night = isNight(ctx)
+    fun buildCompactViews(ctx: Context, p: Prefs): RemoteViews =
+        buildCompactViews(ctx, WidgetText.resolve(p.widgetSnapshot(), System.currentTimeMillis()), isNight(ctx))
+
+    private fun buildCompactViews(ctx: Context, d: WidgetDisplay, night: Boolean): RemoteViews {
         val rv = RemoteViews(ctx.packageName, R.layout.widget_buseta_compact)
 
         val main = if (night) 0xFFFFFFFF.toInt() else 0xFF0F1A2B.toInt()
@@ -438,8 +459,6 @@ object WidgetUpdater {
         rv.setTextColor(R.id.compact_eta, accent)
         rv.setInt(R.id.compact_refresh, "setBackgroundResource", if (night) R.drawable.widget_btn_dark else R.drawable.widget_btn_light)
         rv.setTextColor(R.id.compact_refresh, if (night) 0xFFFFFFFF.toInt() else 0xFF0A5BC4.toInt())
-
-        val d = WidgetText.resolve(p.widgetSnapshot(), System.currentTimeMillis())
 
         rv.setTextViewText(R.id.compact_route, d.routeCompact)
         rv.setTextViewText(R.id.compact_meta, d.metaCompact)

@@ -42,10 +42,16 @@ object GeofenceManager {
 
     /**
      * 지금 시각·설정 기준으로 지오펜스를 다시 맞춘다.
-     * 항상 기존 buseta:* 지오펜스를 내린 뒤, 지금 열린 시간대의 등록 대상만 시간대 끝 만료로 새로 올린다.
+     *
+     * v0.11.0: 등록할 지오펜스 집합(대상 requestId · 반경 · 시간대 끝 만료 시각 · 권한)의 서명이
+     * 직전 성공 서명과 같으면 Play 서비스 remove/add IPC 를 건너뛴다. 주기 워커·앱 복귀처럼
+     * 상태가 그대로인 경로에서 매번 지오펜스를 내렸다 다시 올리던 낭비를 없앤다.
+     * 재부팅·앱 업데이트(BootReceiver), 시간대 시작(window-start), 지오펜스 EXIT, 권한 변경처럼
+     * Play 서비스 상태가 바뀌었을 수 있는 경로는 force = true 로 강제 재등록한다.
+     *
      * 결과는 비동기로 Prefs.geofenceActive 에 반영되고, 끝나면 onDone 을 한 번 부른다.
      */
-    fun sync(context: Context, onDone: () -> Unit = {}) {
+    fun sync(context: Context, force: Boolean = false, onDone: () -> Unit = {}) {
         val app = context.applicationContext
         val prefs = Prefs(app)
         val finished = AtomicBoolean(false)
@@ -66,19 +72,39 @@ object GeofenceManager {
                 restingIds = resting,
                 exitedIds = exited
             )
-            if (!hasPermission(app) || targets.isEmpty()) {
-                // 지금 등록할 지오펜스가 없다: 기존 것을 즉시 내린다 (시간대 밖·오늘 쉼·이탈·권한 없음·알림 OFF)
-                prefs.geofenceActive = false
-                client.removeGeofences(pi).addOnCompleteListener { finish() }
-                return
-            }
+            val permissionOk = hasPermission(app)
             val minuteOfDay = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
             val second = now.get(Calendar.SECOND)
             val millis = now.get(Calendar.MILLISECOND)
+            val radiusM = prefs.autoDisableRadiusM
+            val entries = GeofenceSyncSignature.entries(
+                targets, radiusM, minuteOfDay, second, millis, now.timeInMillis
+            )
+            val signature = GeofenceSyncSignature.signature(entries, permissionOk)
+            if (GeofenceSyncSignature.shouldSkip(prefs.geofenceSyncSignature, signature, force)) {
+                // 같은 집합이 이미 등록되어 있다 — IPC 없이 상태만 맞춘다
+                if (signature == GeofenceSyncSignature.NONE) prefs.geofenceActive = false
+                finish()
+                return
+            }
+            if (!permissionOk || targets.isEmpty()) {
+                // 지금 등록할 지오펜스가 없다: 기존 것을 즉시 내린다 (시간대 밖·오늘 쉼·이탈·권한 없음·알림 OFF)
+                prefs.geofenceActive = false
+                client.removeGeofences(pi)
+                    .addOnSuccessListener {
+                        prefs.geofenceSyncSignature = signature
+                        finish()
+                    }
+                    .addOnFailureListener {
+                        // 실패하면 서명을 남기지 않아 다음 sync 가 다시 시도한다
+                        finish()
+                    }
+                return
+            }
             // 설정·반경·시간대가 바뀌었을 수 있으니 기존 것(같은 PendingIntent 의 buseta:* 전부)을 먼저 내린다
             client.removeGeofences(pi).addOnCompleteListener {
                 try {
-                    val request = buildRequest(targets, prefs.autoDisableRadiusM) { s ->
+                    val request = buildRequest(targets, radiusM) { s ->
                         GeofenceLogic.safeExpiration(
                             GeofenceLogic.windowRemainingMs(s, minuteOfDay, second, millis)
                         )
@@ -86,6 +112,7 @@ object GeofenceManager {
                     client.addGeofences(request, pi)
                         .addOnSuccessListener {
                             prefs.geofenceActive = true
+                            prefs.geofenceSyncSignature = signature
                             finish()
                         }
                         .addOnFailureListener {

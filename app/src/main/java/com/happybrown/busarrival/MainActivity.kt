@@ -135,8 +135,9 @@ class MainActivity : StyledActivity() {
             }
             val s = heroSetting
             if (s != null && loadingSeq == 0L && nextRefreshAt > 0 && now >= nextRefreshAt) {
-                // 위치 갱신은 60초에 한 번만 (매초 requestSingleUpdate 하지 않는다)
-                if (now - lastCaptureAt >= LOC_CAPTURE_INTERVAL_MS) captureLocation()
+                // 위치 갱신은 자동 반경 끄기를 쓸 때만, 3분에 한 번만 한다 (매초·매분 requestSingleUpdate 하지 않는다)
+                // v0.11.0: 반경 자동 끄기가 꺼져 있으면 도착 갱신에 위치가 필요 없어 요청 자체를 하지 않는다
+                if (prefs.autoDisableRadiusM > 0 && now - lastCaptureAt >= LOC_CAPTURE_INTERVAL_MS) captureLocation()
                 refreshArrival(false)
             }
             ui.postDelayed(this, 1000)
@@ -659,7 +660,8 @@ class MainActivity : StyledActivity() {
                 checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
             ) {
                 captureLocation()
-                GeofenceManager.sync(applicationContext)
+                // 권한이 바뀌었으니 지오펜스를 강제로 다시 맞춘다
+                GeofenceManager.sync(applicationContext, force = true)
             }
             renderPermissions()
             if (::settingsPanel.isInitialized) settingsPanel.refresh()
@@ -765,19 +767,22 @@ class MainActivity : StyledActivity() {
             if (best != null && now - best.time <= Loc.FRESH_MS) saveLocation(best, false)
             val listener = object : LocationListener {
                 override fun onLocationChanged(location: Location) {
-                    // 콜백으로 온 위치도 오래된 값이면 버린다
+                    // 콜백으로 온 위치도 오래된 값이면 버리고
                     if (System.currentTimeMillis() - location.time <= Loc.FRESH_MS) {
                         saveLocation(location, true)
                     }
                 }
             }
-            val prov = if (fine) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
-            try {
-                lm.requestSingleUpdate(prov, listener, Looper.getMainLooper())
-            } catch (e: Exception) {
+            // v0.11.0: 반경 판정·가까운 정류장 고르기에는 네트워크 위치(수백 m)로 충분하다.
+            // GPS 단발 요청은 칩을 깨우느라 배터리를 더 쓴다 — 네트워크 위치를 먼저 묻고, 안 되면 GPS 로 넘어간다.
+            val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+            for (prov in providers) {
                 try {
-                    lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, listener, Looper.getMainLooper())
-                } catch (e2: Exception) { }
+                    lm.requestSingleUpdate(prov, listener, Looper.getMainLooper())
+                    break
+                } catch (e: Exception) {
+                    // 다음 제공자로 넘어간다
+                }
             }
         } catch (e: Exception) {
             // 위치 서비스를 못 쓰면 거리 확인은 건너뛴다
@@ -785,9 +790,8 @@ class MainActivity : StyledActivity() {
     }
 
     private fun saveLocation(l: Location, notify: Boolean) {
-        prefs.lastLat = l.latitude
-        prefs.lastLng = l.longitude
-        prefs.lastLocTime = l.time
+        // v0.11.0: 세 번의 apply 를 한 번의 edit 로 묶어 저장한다
+        prefs.saveLocation(l.latitude, l.longitude, l.time)
         myLoc = l.latitude to l.longitude
         myLocTime = l.time
         if (notify) ui.post {
@@ -1062,7 +1066,8 @@ class MainActivity : StyledActivity() {
         val routeId = s.routeId
         val setting = s
         io.execute {
-            val result: Result<List<Arrival>> = runCatching { Gbis.arrivals(stationId) }
+            // 수동 새로고침은 항상 새로 받고, 자동 갱신은 10초 안의 같은 정류장 응답을 재사용한다
+            val result: Result<List<Arrival>> = runCatching { Gbis.arrivals(stationId, fresh = manual) }
             ui.post {
                 if (isFinishing || isDestroyed) return@post
                 // 가장 최근 요청의 응답만 반영한다 (이전 요청·무효화된 요청은 버림)
@@ -1086,7 +1091,7 @@ class MainActivity : StyledActivity() {
                     farMode = false
                     errorCard.visibility = View.GONE
                     arrival = list.firstOrNull { it.routeId == routeId }
-                    asOfText = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+                    asOfText = WidgetText.clock(now)
                     renderArrival()
                     updateBanner()
                     handleOneOffs(setting, arrival)
@@ -1375,7 +1380,7 @@ class MainActivity : StyledActivity() {
         heroSeatHint.visibility = View.GONE
         heroSub.text = "지금 정류장에서 ${fmtDist(dist)} 떨어져 있어요"
         heroMeta.text = "정류장 반경 ${fmtKm(radius)} 안에 들어오면 도착 정보를 보여드려요"
-        heroAsOf.text = "위치 기준 · " + SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+        heroAsOf.text = "위치 기준 · " + WidgetText.clock(System.currentTimeMillis())
         heroRefresh.text = "↻ 새로고침"
         banner.visibility = View.GONE
         nextWrap.visibility = View.GONE
@@ -1385,7 +1390,8 @@ class MainActivity : StyledActivity() {
         private const val REQ_PERM = 1
         private const val REQ_BG_LOC = 2
         private const val KEY_TAB = "buseta_tab"
-        private const val LOC_CAPTURE_INTERVAL_MS = 60 * 1000L
+        /** v0.11.0: 위치 재측정 간격 60초 → 180초 (신선도 기준 5분 안을 유지하면서 요청 횟수를 1/3 로) */
+        private const val LOC_CAPTURE_INTERVAL_MS = 180 * 1000L
         const val TAB_MONITOR = 0
         const val TAB_STOPS = 1
         const val TAB_SETTINGS = 2

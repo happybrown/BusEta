@@ -55,17 +55,25 @@ class GeofenceReceiver : BroadcastReceiver() {
             // 반경 밖으로 나간 정류장은 지오펜스에서도 즉시 빼서 그 시간대 동안 다시 울리지 않게 한다
             val pending = goAsync()
             val finished = AtomicBoolean(false)
-            val finish = {
-                if (finished.compareAndSet(false, true)) {
-                    try { pending.finish() } catch (e: Exception) { }
-                }
-            }
-            Handler(Looper.getMainLooper()).postDelayed(finish, 8_000L)
+            val handler = Handler(Looper.getMainLooper())
+            val timeout = Runnable { finishOnce(pending, finished) }
+            handler.postDelayed(timeout, 8_000L)
             try {
-                GeofenceManager.sync(context.applicationContext) { finish() }
+                // EXIT 는 강제로 다시 맞춘다 (v0.11.0)
+                GeofenceManager.sync(context.applicationContext, force = true) {
+                    handler.removeCallbacks(timeout)
+                    finishOnce(pending, finished)
+                }
             } catch (e: Exception) {
-                finish()
+                handler.removeCallbacks(timeout)
+                finishOnce(pending, finished)
             }
+        }
+    }
+
+    private fun finishOnce(pending: BroadcastReceiver.PendingResult, finished: AtomicBoolean) {
+        if (finished.compareAndSet(false, true)) {
+            try { pending.finish() } catch (e: Exception) { }
         }
     }
 
