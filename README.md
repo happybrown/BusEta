@@ -7,7 +7,7 @@
 
 - **모니터링** (기본): 지금 타야 할 다음 버스 도착판(히어로 카드·빈좌석 강조 배지·다다음 버스), 당겨서/수동 새로고침, 도착 전 배너, 빠른 동작(지금 1회 알림·오늘만 건너뛰기·알림 받기). 권한 같은 조치가 필요할 때만 콤팩트 배너를 띄우고, 등록한 정류장이 없으면 `정류장 추가하러 가기`로 정류장 탭을 안내합니다
 - **정류장**: 등록한 정류장·노선·운행 시간 목록, 요약과 필터(전체/켜짐/꺼짐/오늘 쉼), 카드를 누르면 수정, 켜기/끄기·★ 고정·▲▼ 순서·복제·삭제·지금 1회 알림·오늘만 건너뛰기, `＋ 정류장 추가`
-- **설정**: 테마(시스템/라이트/다크), 자동 새로고침 간격, 정류장 반경 자동 끄기, 알림 소리·진동·진동 세기(기본/강하게)·음성 안내·테스트 알림·미리 듣기, 권한 상태와 바로 허용/설정 링크, JSON 백업·복원, 앱 버전·GitHub 저장소 링크
+- **설정**: 테마(시스템/라이트/다크), 자동 새로고침 간격, 정류장 반경 자동 끄기, 알림 소리·진동·진동 세기(기본/강하게)·음성 안내·테스트 알림·미리 듣기, 권한 상태와 바로 허용/설정 링크, JSON 백업·복원, 앱 버전·업데이트 확인·GitHub 저장소 링크
 - **실시간 노선도·지도** (`RouteMapActivity`, v0.7.0): 모니터링 히어로 카드의 `🗺 노선도` 또는 정류장 카드의 `🗺 실시간 노선도` 를 누르면 열립니다. **노선도**(기본)는 세로 정류장 목록 위에 지금 달리는 버스와 남은 좌석 배지(`23석`/`만석`/`2석`)를 보여 주고 내 정류장으로 자동 스크롤, **지도**는 OpenStreetMap + Leaflet(WebView, API 키 없음)으로 노선·정류장·내 정류장·버스 좌석 배지를 그립니다. `상행`/`하행` 자동 선택, 20초마다 자동 갱신, `📍 내 정류장`·`전체 노선` 버튼, 오프라인 시 오류 안내
 
 하단 탭 바는 엣지투엣지 화면에서 상태바와 내비게이션 바(제스처·3버튼) inset 을 반영해 겹치지 않게 띄웁니다. 탭을 오가도 화면 상태는 유지되고, 알림·위젯을 누르면 항상 모니터링 탭으로 열립니다.
@@ -44,6 +44,7 @@
 - **1회 알림** 및 백그라운드 작업은 WorkManager 로 시간대 안에서 1~3분 간격으로 확인
 - **알림 시간대 시작 예약 (v0.7.7)**: 15분 주기 작업만 기다리지 않고, 다음 알림 시간대가 시작되는 시각에 맞춰 한 번 깨웁니다(`AlertWorker.armNextWindow`, WorkManager `window-start`). 설정·시각·공휴일 옵션이 바뀌거나 앱이 시작될 때 다시 잡고, 오늘만 건너뛰기로 쉬는 설정은 오늘 예약에서 뺍니다. 지금 시간대 밖이면 도착판 위 배너에 `🕒 다음 알림 내일 07:00 · 7007번` 처럼 다음 알림 시작 시각을 보여 줍니다. WorkManager 가 도즈 등으로 늦게 깨울 수 있어 시작 시각에 맞춤은 best-effort 입니다(늦어도 15분 주기 작업이 이어서 확인합니다)
 - **알림 점검 (v0.7.7)**: 설정 탭에 알림·위치 권한과 함께 `배터리 최적화`(제한 없음/설정 열기)와 `마지막 자동 확인`(AlertWorker 가 마지막으로 돈 시각)을 보여 줍니다. 알림을 눌러 연 정류장(임시 고정)은 위젯·다음 실행의 기본 정류장을 덮지 않습니다. 위젯 갱신(`refreshNow`)과 워커 갱신(`updateFromWorker`)이 같은 스냅샷을 동시에 쓰지 않도록 `updateFromWorker` 에 `@Synchronized` 를 붙였습니다(그 밖의 스냅샷 쓰기 경로는 각자 처리)
+- **인앱 업데이트 (v0.8.0)**: 앱을 열 때 6시간 쿨다운으로 GitHub 최신 릴리스(`happybrown/BusEta`)를 조용히 확인하고, 새 버전이 있고 아직 안내하지 않은 버전이면 업데이트 다이얼로그(`현재 v0.7.7 → 새 v0.8.0`, 릴리스 노트, 파일 크기, 진행률 바, `다운로드 및 설치`·`나중에`·`GitHub에서 보기`)를 띄웁니다. 설정 탭 「버스에타 정보」 카드에서 `업데이트 확인` 을 눌러 바로 확인할 수도 있습니다(최신 버전입니다 / vX.Y.Z 업데이트 가능 / 다운로드 진행률 % / 실패 시 `다시 시도`). 내려받은 APK 는 GitHub HTTPS 호스트 제한·정확한 크기·SHA-256(GitHub asset `digest`/`.sha256`/본문)·패키지명(`com.brown.buseta`)·더 높은 versionCode/versionName·실행 중인 앱과 같은 서명 키를 모두 확인한 뒤에만 `.part → .apk` 로 옮기고, `PackageInstaller` 세션(`MODE_FULL_INSTALL`, Android 12+ `USER_ACTION_NOT_REQUIRED`, Android 13+ `PACKAGE_SOURCE_OTHER`, Android 8~11 또는 확인이 필요할 때는 `STATUS_PENDING_USER_ACTION` 의 확인 Intent 실행)으로 덮어쓰기 설치합니다. 설치 결과는 `UpdateInstallReceiver` 로 받아 토스트·다이얼로그 상태로 알리고 실패하면 캐시를 비웁니다
 - **점검 수정 (v0.7.6)**: 위젯도 앱과 같은 반경 판정을 따르고(반경 밖이면 `정류장 반경 밖에 있어요`), 반경 안내 문구를 실제 동작(반경 밖에 있는 동안만 알림을 쉼)에 맞춤. 노선 상세의 노선 유형을 `result.gg.routeTypeCd` 에서 읽도록 고침(`routeTypeCross` 오독 수정), `AlertWorker` 재예약을 `APPEND_OR_REPLACE` 로 바꿔 실행 중인 자기 작업을 취소하지 않게 함, 시작과 끝 시각이 같은 설정 저장 차단, 음성 클립을 기준이 아니라 남은 시간으로 선택, 1회 알림이 전역 `알림 받기` 를 따르게 함, 공휴일·오늘만 건너뛰기 날 상단 배너 정리, 다음 차 `곧 도착` 표시, 대략적 위치만 허용해도 권한 배너를 띄우지 않음
 
 ## 데이터
@@ -70,7 +71,7 @@
 gradle testDebugUnitTest assembleDebug
 ```
 
-단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `WidgetText`(핵심·상세 위젯 문구·글자 크기·좌석 표시·다음 차·스냅샷 해석), `WidgetLayoutSafetyTest`(위젯 레이아웃 `widget_*.xml` 이 RemoteViews 허용 태그만 쓰는지 — `<View>` 회귀 방지), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `AlertChannelPolicy`·`VoiceClipLogic`(알림 채널 선택·진동 패턴·음성 클립 선택·설정 왕복), `VoicePlaybackPolicy`(음성 안내 재생 통로·볼륨 안내), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), `WidgetSnapshot`(마지막 정상값 유지·PASS·JSON 왕복), 백업 JSON, 경기버스정보 응답 파싱, `Mercator`·`LiveRouteLogic`·`parseLiveRoute`(실시간 노선도·지도)를 다룹니다.
+단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `WidgetText`(핵심·상세 위젯 문구·글자 크기·좌석 표시·다음 차·스냅샷 해석), `WidgetLayoutSafetyTest`(위젯 레이아웃 `widget_*.xml` 이 RemoteViews 허용 태그만 쓰는지 — `<View>` 회귀 방지), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `AlertChannelPolicy`·`VoiceClipLogic`(알림 채널 선택·진동 패턴·음성 클립 선택·설정 왕복), `VoicePlaybackPolicy`(음성 안내 재생 통로·볼륨 안내), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), `WidgetSnapshot`(마지막 정상값 유지·PASS·JSON 왕복), 백업 JSON, 경기버스정보 응답 파싱, `Mercator`·`LiveRouteLogic`·`parseLiveRoute`(실시간 노선도·지도), `UpdateCheck`(태그 버전 비교·릴리스 JSON 파싱·`BusEta-*-release.apk` 자산 선택·digest/sha256 추출·GitHub HTTPS 호스트 허용/차단·릴리스 노트 요약·이미 최신 버전 처리)을 다룹니다.
 
 ## 배포
 
@@ -80,3 +81,4 @@ gradle testDebugUnitTest assembleDebug
 - 서명 키는 GitHub Actions Secrets(`BUSARRIVAL_KEYSTORE_BASE64`·`BUSARRIVAL_KEYSTORE_PASSWORD`·`BUSARRIVAL_KEY_PASSWORD`)에만 있고 저장소에는 없습니다.
 - `applicationId`는 `com.brown.buseta`(v0.7.2부터), 코드 패키지(`namespace`)는 `com.happybrown.busarrival` 그대로입니다. 서명 환경변수 이름(`BUSARRIVAL_KEYSTORE_*`)도 기존 서명 키를 계속 쓰기 위해 유지합니다.
 - v0.7.2부터 앱 ID가 달라져 기존 설치와는 별개의 앱으로 설치됩니다. 업데이트로 덮어쓰이지 않으므로 설정은 기존 앱에서 내보낸 JSON 백업으로 옮겨야 합니다.
+- v0.8.0부터 앱 안에서 `업데이트 확인`(또는 앱 시작 시 조용한 확인)으로 최신 릴리스의 `BusEta-<버전>-release.apk` 를 검증해 덮어쓰기 설치할 수 있습니다(설치 시 `REQUEST_INSTALL_PACKAGES` / 「출처를 알 수 없는 앱 설치」 허용 필요).
