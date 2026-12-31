@@ -3,6 +3,8 @@
   홈 화면 '버스에타 · 핵심' 위젯 (2×1 / 3×1)
   왼쪽: 노선 + 기준 시각 / 도착 시간 + 빈좌석 pill, 오른쪽: 작은 ↻ 갱신 버튼
   남는 높이는 gravity=center_vertical 로 가운데에 놓아 빈 공간이 생기지 않게 한다.
+  기본 텍스트와 빈좌석 pill(23석)은 위젯 선택 화면 미리보기용이며 런타임에 그대로 덮어쓴다.
+  RemoteViews 안전 클래스만 쓴다(WidgetLayoutSafetyTest 가 검사).
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -90,8 +92,7 @@
                 android:text="23석"
                 android:textColor="#04211F"
                 android:textSize="10.5sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 

@@ -35,7 +35,7 @@
 **새 기능**
 - **홈 화면 위젯 2종 (v0.7.3)**: 지금 시간대에 맞는(없으면 고정 ★ → 가장 가까운) 정류장을 라이트/다크 테마에 맞춰 보여 줍니다. 두 위젯은 같은 스냅샷(`WidgetSnapshot`)·같은 갱신 작업(`WidgetRefreshWorker`)을 공유하고, 어느 쪽에서 ↻ 를 눌러도 둘 다 함께 갱신됩니다. 카드를 누르면 모니터링 탭으로 앱이 열립니다.
   - **버스에타 · 핵심** (`CompactWidgetProvider`, 2×1 / 가로로 늘려 3×1): 노선 번호·기준 시각·큰 도착 시간(`5분`/`곧 도착`/`방금 통과`)·빈좌석 pill(`23석` 틸 / `3석` 앰버 / `만석` 코랄)만 담은 짙은 네이비 카드와 작은 원형 ↻ 버튼
-  - **버스에타 · 상세** (`ArrivalWidgetProvider`, 4×2): 헤더(브랜드·기준 시각·작은 ↻) → 히어로(노선·유형 배지·정류장 방면 / 큰 도착 시간 + 빈좌석 배지) → 구분선과 다음 차(`다음 차 18분 · 15석`)·남은 정류장. 히어로가 `weight=1` 로 남는 높이를 세로 가운데에 써서 아래 빈 공간이 생기지 않음
+  - **버스에타 · 상세** (`ArrivalWidgetProvider`, 4×2): 헤더(브랜드·기준 시각·작은 ↻) → 히어로(노선·유형 배지·정류장 방면 / 큰 도착 시간 + 빈좌석 배지) → 구분선과 다음 차(`다음 차 18분 · 15석`)·남은 정류장. 히어로가 `weight=1` 로 남는 높이를 세로 가운데에 써서 아래 빈 공간이 생기지 않음. 레이아웃은 RemoteViews 가 인플레이트할 수 있는 클래스만 쓴다(`<View>` 금지 — 구분선은 `FrameLayout`)
 - **설정 탭**: 테마, 자동 새로고침 간격, 정류장 반경 자동 끄기(사용 안 함/1/2/3/5km), 알림 소리·진동·진동 세기(기본/강하게)·음성 안내(녹음 클립)·공휴일 쉬기·테스트 알림·미리 듣기, 권한 상태, JSON 백업 내보내기·가져오기(추가/덮어쓰기)
 - **알림 정리 (v0.7.1)**: 제목에 도착 시간과 빈좌석 수(`5분 후 · 3석 남음`, `만석(0석)`)를 앞세우고, 본문에 좌석 안내·남은 정류장·다음 버스를 담은 알림과 `오늘 알림 끄기` / `새로고침` 동작 버튼
 - **알림 다시 울리기 (v0.7.1)**: 기준(20→15→10→5분 전)·1회 알림은 같은 ID 의 옛 알림을 먼저 지우고 새로 올려 One UI / Android 12+ 에서도 매번 새 heads-up·소리·진동이 울림. 알림 안 `새로고침` 버튼은 있던 자리에서 내용만 바꾸고 다시 울리지 않음(`setOnlyAlertOnce(true)`)
@@ -67,7 +67,7 @@
 gradle testDebugUnitTest assembleDebug
 ```
 
-단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `WidgetText`(핵심·상세 위젯 문구·글자 크기·좌석 표시·다음 차·스냅샷 해석), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `AlertChannelPolicy`·`VoiceClipLogic`(알림 채널 선택·진동 패턴·음성 클립 선택·설정 왕복), `VoicePlaybackPolicy`(음성 안내 재생 통로·볼륨 안내), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), `WidgetSnapshot`(마지막 정상값 유지·PASS·JSON 왕복), 백업 JSON, 경기버스정보 응답 파싱, `Mercator`·`LiveRouteLogic`·`parseLiveRoute`(실시간 노선도·지도)를 다룹니다.
+단위 테스트는 `EtaLogic`, `SeatLogic`(빈좌석 긴급도·문구), `WidgetText`(핵심·상세 위젯 문구·글자 크기·좌석 표시·다음 차·스냅샷 해석), `WidgetLayoutSafetyTest`(위젯 레이아웃 `widget_*.xml` 이 RemoteViews 허용 태그만 쓰는지 — `<View>` 회귀 방지), `ScheduleLogic`(시간대·요일·오늘만 건너뛰기), `StopSelector`(시간대 자동 전환 우선순위), `AlertLogic`(알림 기준 판단), `AlertChannelPolicy`·`VoiceClipLogic`(알림 채널 선택·진동 패턴·음성 클립 선택·설정 왕복), `VoicePlaybackPolicy`(음성 안내 재생 통로·볼륨 안내), `OneOffLogic`(1회 알림), `LocationGate`·`Loc.cached`(백그라운드 위치 조회 최소화), `WidgetSnapshot`(마지막 정상값 유지·PASS·JSON 왕복), 백업 JSON, 경기버스정보 응답 파싱, `Mercator`·`LiveRouteLogic`·`parseLiveRoute`(실시간 노선도·지도)를 다룹니다.
 
 ## 배포
 
