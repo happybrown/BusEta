@@ -369,8 +369,79 @@ object ScheduleLogic {
         return DAY_ORDER.filter { it.first in set }.joinToString("") { it.second } + "요일"
     }
 
+    /**
+     * 다음에 알림 시간대가 시작되는 시점.
+     * 지금부터 가장 가까운 '켜진 설정의 시작 시각' 하나를 고른다 (최대 7일 안).
+     */
+    data class NextWindow(
+        /** 지금부터 몇 분 뒤에 시작되는지 (항상 1 이상) */
+        val minutesFromNow: Int,
+        /** 시작 시각(0..1439) */
+        val startMin: Int,
+        /** 오늘 · 내일 · 모레 · 화요일 … */
+        val dayLabel: String,
+        val routeNm: String
+    )
+
+    /**
+     * 다음 알림 시간대 시작 시점. 켜진 설정 중 요일·시간대가 유효한 것만 보고,
+     * 공휴일 건너뛰기가 켜져 있으면 공휴일은 건너뛴다. 없으면 null.
+     */
+    fun nextWindowStart(
+        settings: List<BusSetting>, now: Calendar, skipHolidays: Boolean,
+        restingIds: Set<String> = emptySet()
+    ): NextWindow? {
+        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        var best: NextWindow? = null
+        for (s in settings) {
+            if (!s.enabled) continue
+            val days = daySet(s.days)
+            if (days.isEmpty() || s.startMin == s.endMin) continue
+            val cal = now.clone() as Calendar
+            for (offset in 0..7) {
+                if (offset > 0) cal.add(Calendar.DAY_OF_YEAR, 1)
+                val dow = cal.get(Calendar.DAY_OF_WEEK)
+                if (dow !in days) continue
+                if (skipHolidays && Holidays.isHoliday(dateKey(cal))) continue
+                // 오늘만 건너뛰기·오늘 끔 상태인 설정은 오늘은 깨울 필요가 없다
+                if (offset == 0 && s.id in restingIds) continue
+                val delta = offset * 1440 + s.startMin - nowMin
+                if (delta <= 0) continue
+                if (best == null || delta < best.minutesFromNow) {
+                    best = NextWindow(delta, s.startMin, dayLabel(offset, dow), s.routeNm)
+                }
+                break
+            }
+        }
+        return best
+    }
+
+    fun dayLabel(dayOffset: Int, dayOfWeek: Int): String = when (dayOffset) {
+        0 -> "오늘"
+        1 -> "내일"
+        2 -> "모레"
+        else -> (DAY_ORDER.firstOrNull { it.first == dayOfWeek }?.second ?: "") + "요일"
+    }
+
+    /** "다음 알림 내일 07:00 · 7007번" */
+    fun nextWindowText(n: NextWindow): String {
+        val route = if (n.routeNm.isNotEmpty()) " · ${n.routeNm}번" else ""
+        return "다음 알림 ${n.dayLabel} ${formatHHmm(n.startMin)}$route"
+    }
+
+    /**
+     * 다음 시간대 시작 정각(+1초)까지 남은 밀리초.
+     * 분 단위 차이만 쓰면 초를 무시해 몇 초 이르거나 늦게 깨므로 현재 시각의 초·밀리초까지 반영한다.
+     */
+    fun windowDelayMs(next: NextWindow, now: Calendar): Long {
+        val nowMs = now.timeInMillis
+        val minuteStartMs = nowMs - (now.get(Calendar.SECOND) * 1000L + now.get(Calendar.MILLISECOND))
+        val targetMs = minuteStartMs + next.minutesFromNow * 60_000L + 1_000L
+        return (targetMs - nowMs).coerceAtLeast(0L)
+    }
+
     fun dateKey(cal: Calendar): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(cal.time)
+        SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).apply { timeZone = cal.timeZone }.format(cal.time)
 
     // 오늘 상태(state JSON) 도우미: date·veh·alerted(보낸 기준)·skipDate(오늘만 건너뜀)·done(오늘 끔)
     fun isSkippedToday(state: JSONObject, today: String): Boolean = state.optString("skipDate", "") == today

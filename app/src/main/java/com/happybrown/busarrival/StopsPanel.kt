@@ -345,6 +345,7 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
         host.onSettingsChanged()
         // 켜기/끄기·고정·복제·순서 변경을 위젯에 바로 반영한다 (W5)
         WidgetUpdater.notifySettingsChanged(host.applicationContext)
+        AlertWorker.armNextWindow(host.applicationContext)
     }
 
     private fun setEnabled(s: BusSetting, v: Boolean) {
@@ -374,6 +375,7 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
         prefs.putState(s.id, st)
         refresh(force = true)
         host.onSettingsChanged()
+        AlertWorker.armNextWindow(host.applicationContext)
     }
 
     private fun duplicate(s: BusSetting) {
@@ -409,6 +411,7 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
                 refresh(force = true)
                 host.onSettingsChanged()
                 WidgetUpdater.notifySettingsChanged(host.applicationContext)
+                AlertWorker.armNextWindow(host.applicationContext)
             }
             .setNegativeButton("취소", null)
             .show()

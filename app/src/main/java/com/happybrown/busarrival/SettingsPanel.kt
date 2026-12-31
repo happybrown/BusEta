@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -172,13 +173,14 @@ class SettingsPanel(
         })
         alertCard.addView(host.switchRow("공휴일엔 알림 쉬기", "신정·설날·추석 같은 공휴일엔 알림을 보내지 않아요", prefs.skipHolidays) {
             prefs.skipHolidays = it
+            host.onGlobalSettingsChanged()
         })
         content.addView(alertCard, host.lpMatch(top = 14))
 
-        // ── 권한 상태 ──
+        // ── 알림 점검: 권한 · 배터리 최적화 · 마지막 자동 확인 ──
         val permCard = host.card(radiusDp = 24f)
-        permCard.addView(host.tv("권한 상태", 16f, pal.text, true))
-        permCard.addView(host.tv("알림과 위치 권한이 켜져 있어야 제때 알려드려요", 12.5f, pal.dim).apply {
+        permCard.addView(host.tv("알림 점검", 16f, pal.text, true))
+        permCard.addView(host.tv("알림이 제때 오도록 권한과 배터리 설정을 확인해요", 12.5f, pal.dim).apply {
             setPadding(0, host.dp(4), 0, host.dp(4))
         })
         val notifRuntimeOk = Build.VERSION.SDK_INT < 33 ||
@@ -186,7 +188,7 @@ class SettingsPanel(
         val notifEnabled = NotificationManagerCompat.from(host).areNotificationsEnabled()
         val notifOk = notifRuntimeOk && notifEnabled
         when {
-            notifOk -> permCard.addView(permStatusRow("🔔", "알림", true, null, null))
+            notifOk -> permCard.addView(permStatusRow("🔔", "알림", true, null))
             !notifRuntimeOk -> permCard.addView(permStatusRow("🔔", "알림", false, "권한 허용") {
                 host.requestNotifPermission()
             })
@@ -197,8 +199,23 @@ class SettingsPanel(
         val locOk =
             host.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                 host.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (locOk) permCard.addView(permStatusRow("📍", "위치", true, null, null))
+        if (locOk) permCard.addView(permStatusRow("📍", "위치", true, null))
         else permCard.addView(permStatusRow("📍", "위치", false, "권한 허용") { host.requestLocationPermission() })
+        val pm = host.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryFree = try {
+            pm?.isIgnoringBatteryOptimizations(host.packageName) ?: false
+        } catch (e: Exception) {
+            false
+        }
+        if (batteryFree) {
+            permCard.addView(permStatusRow("🔋", "배터리 최적화", true, null, okLabel = "제한 없음"))
+        } else {
+            permCard.addView(permStatusRow("🔋", "배터리 최적화", false, "설정 열기", offLabel = "제한 있음") { openBatterySettings() })
+        }
+        val lastAt = prefs.lastWorkerAt
+        val lastText = if (lastAt <= 0L) "아직 없음"
+        else EtaLogic.ageLabel(lastAt, System.currentTimeMillis()).ifEmpty { "방금" }
+        permCard.addView(infoStatusRow("⏱", "마지막 자동 확인", lastText))
         content.addView(permCard, host.lpMatch(top = 14))
 
         // ── 백업 ──
@@ -260,7 +277,8 @@ class SettingsPanel(
     }
 
     private fun permStatusRow(
-        icon: String, label: String, ok: Boolean, actionLabel: String?, action: (() -> Unit)?
+        icon: String, label: String, ok: Boolean, actionLabel: String?,
+        okLabel: String = "허용됨", offLabel: String = "꺼짐", action: (() -> Unit)? = null
     ): View {
         val pal = host.pal
         val row = LinearLayout(host).apply {
@@ -272,9 +290,9 @@ class SettingsPanel(
         row.addView(host.tv(label, 15f, pal.text, true).apply { setPadding(host.dp(8), 0, 0, 0) })
         row.addView(View(host), LinearLayout.LayoutParams(0, 1, 1f))
         if (ok) {
-            row.addView(host.softPill("허용됨", pal.tealSoft, pal.tealSoftText, size = 12.5f))
+            row.addView(host.softPill(okLabel, pal.tealSoft, pal.tealSoftText, size = 12.5f))
         } else {
-            row.addView(host.softPill("꺼짐", pal.amberSoft, pal.amberSoftText, size = 12.5f))
+            row.addView(host.softPill(offLabel, pal.amberSoft, pal.amberSoftText, size = 12.5f))
             if (actionLabel != null && action != null) {
                 row.addView(
                     host.pill(actionLabel, pal.primary, pal.onPrimary, size = 12.5f, hPad = 12, vPad = 8, onClick = action),
@@ -283,6 +301,39 @@ class SettingsPanel(
             }
         }
         return row
+    }
+
+    /** 값만 보여 주는 상태 줄 (예: 마지막 자동 확인 · 3분 전) */
+    private fun infoStatusRow(icon: String, label: String, value: String): View {
+        val pal = host.pal
+        val row = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, host.dp(10), 0, host.dp(2))
+        }
+        row.addView(host.tv(icon, 17f, pal.text))
+        row.addView(host.tv(label, 15f, pal.text, true).apply { setPadding(host.dp(8), 0, 0, 0) })
+        row.addView(View(host), LinearLayout.LayoutParams(0, 1, 1f))
+        row.addView(host.softPill(value, pal.surface2, pal.dim, size = 12.5f))
+        return row
+    }
+
+    /** 배터리 최적화 해제 화면 열기 (실패하면 시스템 목록 → 앱 정보 순서로) */
+    private fun openBatterySettings() {
+        try {
+            host.startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${host.packageName}")
+                )
+            )
+        } catch (e: Exception) {
+            try {
+                host.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (e2: Exception) {
+                host.openAppDetailsSettings()
+            }
+        }
     }
 
     /** 선택지 칩들을 한 줄에 columns 개씩 배치 */
@@ -427,6 +478,7 @@ class SettingsPanel(
         host.onSettingsChanged()
         // 가져온 설정을 위젯에도 바로 반영한다 (W5)
         WidgetUpdater.notifySettingsChanged(host.applicationContext)
+        AlertWorker.armNextWindow(host.applicationContext)
     }
 
     fun showStatus(msg: String) {

@@ -17,6 +17,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -29,6 +30,8 @@ class BusEtaApp : Application() {
         applyThemeMode(p.themeMode)
         Notify.ensureChannels(this)
         AlertWorker.ensurePeriodic(this)
+        // 앱이 window-start 로 깨어난 직후라면 그 작업을 취소하지 않도록 이미 있으면 그대로 둔다
+        AlertWorker.armNextWindow(this, keepExisting = true)
     }
 
     companion object {
@@ -123,6 +126,11 @@ class Prefs(context: Context) {
     var lastHeroSettingId: String
         get() = sp.getString("lastHeroSettingId", "") ?: ""
         set(v) { sp.edit().putString("lastHeroSettingId", v).apply() }
+
+    /** AlertWorker 가 마지막으로 돈 시각(ms). 설정 탭의 '마지막 자동 확인' 표시에 쓴다 */
+    var lastWorkerAt: Long
+        get() = sp.getLong("lastWorkerAt", 0L)
+        set(v) { sp.edit().putLong("lastWorkerAt", v).apply() }
 
     fun globalSettings(): GlobalSettings = GlobalSettings(
         themeMode = themeMode,
@@ -504,6 +512,7 @@ class AlertActionReceiver : BroadcastReceiver() {
                 ScheduleLogic.markDoneToday(st, ScheduleLogic.dateKey(Calendar.getInstance()))
                 p.putState(settingId, st)
                 (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(settingId.hashCode())
+                AlertWorker.armNextWindow(ctx)
             }
             ACTION_REFRESH -> {
                 val pending = goAsync()
@@ -540,9 +549,14 @@ class AlertActionReceiver : BroadcastReceiver() {
 class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val p = Prefs(applicationContext)
+        // 시간대 시작 예약으로 깨운 실행인지 (그 실행만 자기 뒤에 다음 예약을 이어 붙인다)
+        val fromWindow = inputData.getBoolean(KEY_WINDOW_START, false)
+        // 알림이 꺼져 있어도 이 작업은 위젯을 갱신하므로 '마지막 자동 확인'은 항상 남긴다
+        p.lastWorkerAt = System.currentTimeMillis()
         if (!p.enabled) {
             // 알림은 꺼져 있어도 위젯은 최신 정보로 갱신한다 (캐시 없음 → 위젯용으로 한 번 요청)
             WidgetUpdater.updateFromWorker(applicationContext, p, emptyMap(), null)
+            armNextWindow(applicationContext, fromWorker = fromWindow)
             return Result.success()
         }
         val now = Calendar.getInstance()
@@ -651,10 +665,17 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         // 홈 화면 위젯이 있으면 최신 도착 정보로 갱신한다.
         // 이번 주기에 이미 받은 정류장 목록(cache)을 재사용해 같은 정류장을 두 번 요청하지 않는다.
         WidgetUpdater.updateFromWorker(applicationContext, p, cache, freshLoc.loadedValue)
+        armNextWindow(applicationContext, fromWorker = fromWindow)
         return Result.success()
     }
 
     companion object {
+        /** 다음 알림 시간대 시작에 맞춰 한 번 깨우는 작업 이름 */
+        private const val WINDOW_WORK = "window-start"
+
+        /** 이 작업을 시간대 시작 예약이 깨웠는지 알려 주는 입력 값 */
+        private const val KEY_WINDOW_START = "windowStart"
+
         fun ensurePeriodic(ctx: Context) {
             WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
                 "periodic",
@@ -663,11 +684,53 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             )
         }
 
+        /**
+         * 다음 알림 시간대가 시작되는 시각에 한 번 맞춰 깨운다.
+         * 15분 주기 작업만 믿으면 시간대가 막 시작된 뒤 최대 15분을 기다려야 해서,
+         * 출근 직전처럼 짧은 기준(5·10분 전) 알림을 놓칠 수 있다.
+         * 알림을 끄고 설정이 없으면 예약을 거둔다.
+         */
+        fun armNextWindow(ctx: Context, fromWorker: Boolean = false, keepExisting: Boolean = false) {
+            val app = ctx.applicationContext
+            try {
+                val p = Prefs(app)
+                val wm = WorkManager.getInstance(app)
+                val now = Calendar.getInstance()
+                val settings = p.loadSettings()
+                val resting = StopSelector.restingIds(settings, ScheduleLogic.dateKey(now)) { p.stateOf(it) }
+                val next = if (p.enabled) {
+                    ScheduleLogic.nextWindowStart(settings, now, p.skipHolidays, resting)
+                } else null
+                if (next == null) {
+                    if (!fromWorker) wm.cancelUniqueWork(WINDOW_WORK)
+                    return
+                }
+                val delayMs = ScheduleLogic.windowDelayMs(next, now)
+                // 시간대 예약으로 깨운 실행은 자기를 취소하지 않도록 자기 뒤에 이어 붙이고,
+                // 앱 시작은 이미 잡힌 예약을 그대로 두고, 설정이 바뀐 경로만 새로 덮어쓴다
+                val policy = when {
+                    fromWorker -> ExistingWorkPolicy.APPEND_OR_REPLACE
+                    keepExisting -> ExistingWorkPolicy.KEEP
+                    else -> ExistingWorkPolicy.REPLACE
+                }
+                wm.enqueueUniqueWork(
+                    WINDOW_WORK,
+                    policy,
+                    OneTimeWorkRequestBuilder<AlertWorker>()
+                        .setInputData(workDataOf(KEY_WINDOW_START to true))
+                        .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                        .build()
+                )
+            } catch (e: Exception) {
+                // WorkManager 를 못 쓰면 15분 주기 작업이 계속 맡는다
+            }
+        }
+
         /** 앱에서 1회 알림을 걸었을 때 바로 한 번 확인 */
         fun runNow(ctx: Context) {
             WorkManager.getInstance(ctx).enqueueUniqueWork(
                 "fast",
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 OneTimeWorkRequestBuilder<AlertWorker>().build()
             )
         }

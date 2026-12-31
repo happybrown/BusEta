@@ -528,6 +528,7 @@ class MainActivity : StyledActivity() {
         alertSwitchHost.addView(switchRow("알림 받기", "끄면 도착 알림을 보내지 않아요", prefs.enabled) {
             prefs.enabled = it
             updateBanner()
+            AlertWorker.armNextWindow(applicationContext)
         })
         if (s == null) {
             quickCard.visibility = View.GONE
@@ -579,6 +580,7 @@ class MainActivity : StyledActivity() {
         renderQuickActions()
         updateBanner()
         stopsPanel.refresh(force = true)
+        AlertWorker.armNextWindow(applicationContext)
     }
 
     // ───────────────────────── 생명주기 ─────────────────────────
@@ -817,6 +819,8 @@ class MainActivity : StyledActivity() {
         nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
         updateBanner()
         if (::stopsPanel.isInitialized) stopsPanel.refresh()
+        // 알림 켜기/끄기·공휴일 설정이 바뀌면 다음 시간대 예약도 다시 잡는다
+        AlertWorker.armNextWindow(applicationContext)
     }
 
     private fun applyRefreshSubtitle() {
@@ -865,7 +869,8 @@ class MainActivity : StyledActivity() {
             renderQuickActions()
             return
         }
-        if (prefs.lastHeroSettingId != cur.id) prefs.lastHeroSettingId = cur.id
+        // 알림을 눌러 들어온 임시 고정(override)은 위젯·다음 실행의 기본 정류장을 바꾸지 않는다
+        if (heroOverrideId == null && prefs.lastHeroSettingId != cur.id) prefs.lastHeroSettingId = cur.id
         emptyMonitor.visibility = View.GONE
         hero.visibility = View.VISIBLE
         renderQuickActions()
@@ -1269,8 +1274,27 @@ class MainActivity : StyledActivity() {
             banner.text = "⏸ 오늘은 알림을 쉬어요"
             banner.visibility = View.VISIBLE
         } else {
-            banner.visibility = View.GONE
+            // 지금은 알림 시간대 밖: 다음에 언제 알림이 시작되는지 알려 준다
+            val nextText = nextWindowBanner()
+            if (nextText != null) {
+                banner.text = nextText
+                banner.visibility = View.VISIBLE
+            } else {
+                banner.visibility = View.GONE
+            }
         }
+    }
+
+    /** 지금 켜진 설정 중 알림 시간대 안인 것이 없으면 "🕒 다음 알림 내일 07:00 · 7007번", 있으면 null */
+    private fun nextWindowBanner(): String? {
+        if (!prefs.enabled) return null
+        val now = Calendar.getInstance()
+        val ctx = StopSelector.nowContext(now, prefs.skipHolidays)
+        val resting = StopSelector.restingIds(settings, ctx.today) { prefs.stateOf(it) }
+        val activeNow = settings.any { StopSelector.isActiveNow(it, ctx, resting) }
+        if (activeNow) return null
+        val next = ScheduleLogic.nextWindowStart(settings, now, prefs.skipHolidays, resting) ?: return null
+        return "🕒 " + ScheduleLogic.nextWindowText(next)
     }
 
     /** 정류장 반경 밖에 있을 때: 도착 정보 대신 위치 안내 */

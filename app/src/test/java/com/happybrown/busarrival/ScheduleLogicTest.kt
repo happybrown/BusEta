@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
+import java.util.TimeZone
 
 class ScheduleLogicTest {
 
@@ -121,5 +122,123 @@ class ScheduleLogicTest {
             set(Calendar.MILLISECOND, 0)
         }
         assertEquals("2026-12-30", ScheduleLogic.dateKey(cal))
+    }
+
+    private fun at(y: Int, mo: Int, d: Int, h: Int, mi: Int): Calendar =
+        Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")).apply {
+            set(y, mo - 1, d, h, mi, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+    private fun setting(
+        id: String = "a",
+        days: String = weekdays,
+        startMin: Int = 7 * 60,
+        endMin: Int = 9 * 60,
+        enabled: Boolean = true,
+        routeNm: String = "7007"
+    ) = BusSetting(
+        id = id, routeId = "r1", routeNm = routeNm, directionLabel = "", stationId = "s1",
+        stationName = "정류장", stationLat = 0.0, stationLng = 0.0, days = days,
+        startMin = startMin, endMin = endMin, alertMins = setOf(20, 15), enabled = enabled
+    )
+
+    @Test
+    fun nextWindowIsTodayBeforeStart() {
+        // 2026-12-31(목) 06:00 → 오늘 07:00
+        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2026, 12, 31, 6, 0), true)
+        assertEquals(60, n?.minutesFromNow)
+        assertEquals(7 * 60, n?.startMin)
+        assertEquals("오늘", n?.dayLabel)
+        assertEquals("다음 알림 오늘 07:00 · 7007번", ScheduleLogic.nextWindowText(n!!))
+    }
+
+    @Test
+    fun nextWindowIsTomorrowInsideWindow() {
+        // 2027-01-07(목) 08:00 → 내일(1/8 금) 07:00 (1380분). 공휴일이 아닌 날짜로 고정
+        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2027, 1, 7, 8, 0), true)
+        assertEquals(1380, n?.minutesFromNow)
+        assertEquals("내일", n?.dayLabel)
+    }
+
+    @Test
+    fun dateKeyUsesCalendarTimeZone() {
+        // KST 2026-12-31 00:30 은 UTC 로는 12-30 이지만, 달력의 시간대 기준으로 날짜를 낸다
+        assertEquals("2026-12-31", ScheduleLogic.dateKey(at(2026, 12, 31, 0, 30)))
+    }
+
+    @Test
+    fun nextWindowSkipsWeekend() {
+        // 2027-01-08(금) 10:00 → 월요일 07:00 (3일 뒤)
+        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2027, 1, 8, 10, 0), true)
+        assertEquals(3 * 1440 + 420 - 600, n?.minutesFromNow)
+        assertEquals("월요일", n?.dayLabel)
+    }
+
+    @Test
+    fun nextWindowSkipsHolidayWhenSkipIsOn() {
+        // 2026-12-31(목) 10:00, 다음 날 2027-01-01 은 공휴일
+        val on = ScheduleLogic.nextWindowStart(listOf(setting()), at(2026, 12, 31, 10, 0), true)
+        assertEquals("월요일", on?.dayLabel)
+        assertEquals(4 * 1440 + 420 - 600, on?.minutesFromNow)
+        // 공휴일 건너뛰기가 꺼져 있으면 1월 1일(금) 07:00
+        val off = ScheduleLogic.nextWindowStart(listOf(setting()), at(2026, 12, 31, 10, 0), false)
+        assertEquals("내일", off?.dayLabel)
+        assertEquals(1440 + 420 - 600, off?.minutesFromNow)
+    }
+
+    @Test
+    fun nextWindowIgnoresDisabledAndEmptyWindow() {
+        assertEquals(null, ScheduleLogic.nextWindowStart(listOf(setting(enabled = false)), at(2026, 12, 31, 6, 0), true))
+        assertEquals(null, ScheduleLogic.nextWindowStart(listOf(setting(startMin = 480, endMin = 480)), at(2026, 12, 31, 6, 0), true))
+        assertEquals(null, ScheduleLogic.nextWindowStart(listOf(setting(days = "")), at(2026, 12, 31, 6, 0), true))
+        assertEquals(null, ScheduleLogic.nextWindowStart(emptyList(), at(2026, 12, 31, 6, 0), true))
+    }
+
+    @Test
+    fun nextWindowPicksEarliestAmongSettings() {
+        val list = listOf(
+            setting(id = "late", startMin = 8 * 60, endMin = 9 * 60, routeNm = "1000"),
+            setting(id = "early", startMin = 7 * 60, endMin = 9 * 60, routeNm = "7007-1")
+        )
+        val n = ScheduleLogic.nextWindowStart(list, at(2026, 12, 31, 6, 0), true)
+        assertEquals(60, n?.minutesFromNow)
+        assertEquals("7007-1", n?.routeNm)
+        assertEquals("다음 알림 오늘 07:00 · 7007-1번", ScheduleLogic.nextWindowText(n!!))
+    }
+
+    @Test
+    fun nextWindowOvernightSettingStartsAtNight() {
+        // 목 23:00~01:00 설정, 목 10:00 → 오늘 23:00
+        val n = ScheduleLogic.nextWindowStart(listOf(setting(startMin = 23 * 60, endMin = 60)), at(2026, 12, 31, 10, 0), true)
+        assertEquals(13 * 60, n?.minutesFromNow)
+        assertEquals("오늘", n?.dayLabel)
+    }
+
+    @Test
+    fun nextWindowSkipsSettingRestingToday() {
+        // 오늘만 건너뛰기(restingIds)인 설정은 오늘 시간대를 건너뛰고 내일을 본다
+        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2026, 12, 31, 6, 0), false, setOf("a"))
+        assertEquals("내일", n?.dayLabel)
+        assertEquals(1440 + 420 - 360, n?.minutesFromNow)
+        // 오늘 쉬는 설정이어도 다른 설정이 오늘 시작하면 그쪽을 본다
+        val both = listOf(setting(id = "a"), setting(id = "b", routeNm = "1000"))
+        val m = ScheduleLogic.nextWindowStart(both, at(2026, 12, 31, 6, 0), false, setOf("a"))
+        assertEquals("오늘", m?.dayLabel)
+        assertEquals("1000", m?.routeNm)
+    }
+
+    @Test
+    fun windowDelayAccountsForSeconds() {
+        // 06:59:00 → 07:00:01 까지 61초
+        val n = ScheduleLogic.nextWindowStart(listOf(setting()), at(2026, 12, 31, 6, 59), true)!!
+        assertEquals(61_000L, ScheduleLogic.windowDelayMs(n, at(2026, 12, 31, 6, 59)))
+        // 06:59:58.500 → 2.5초 뒤 정각 + 1초
+        val late = at(2026, 12, 31, 6, 59).apply { set(Calendar.SECOND, 58); set(Calendar.MILLISECOND, 500) }
+        assertEquals(2_500L, ScheduleLogic.windowDelayMs(n, late))
+        // 06:59:59.900 → 1.1초 뒤
+        val past = at(2026, 12, 31, 6, 59).apply { set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 900) }
+        val n1 = ScheduleLogic.nextWindowStart(listOf(setting()), past, true)!!
+        assertEquals(1_100L, ScheduleLogic.windowDelayMs(n1, past))
     }
 }

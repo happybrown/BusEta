@@ -262,6 +262,7 @@ object WidgetUpdater {
      * AlertWorker 가 이번 주기에 이미 받아 둔 도착 목록(cache)을 재사용해 위젯 스냅샷을 만든다.
      * 같은 정류장을 두 번 요청하지 않는다 (W9). cache 에 없는 정류장만 새로 요청한다.
      */
+    @Synchronized
     fun updateFromWorker(ctx: Context, p: Prefs, cache: Map<String, List<Arrival>?>, loc: Pair<Double, Double>?) {
         val app = ctx.applicationContext
         if (!hasWidgets(app)) return
