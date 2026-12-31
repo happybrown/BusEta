@@ -140,10 +140,33 @@ class EtaLogicTest {
         assertEquals(true, run.isRun)
         val zero = EtaLogic.statusFor("RUN", "1", 0)
         assertEquals(BusStatusKind.RUN, zero.kind)
-        // flag 가 PASS 여도 예측값 이 있으면 PASS 로 둔다 (서버가 PASS + 빈 값을 준다)
-        assertEquals(BusStatusKind.PASS, EtaLogic.statusFor("PASS", "1", 3).kind)
         // 알 수 없는 flag 라도 예측값이 있으면 도착 시간 표시
         assertEquals(BusStatusKind.RUN, EtaLogic.statusFor("ETC", "1", 4).kind)
+    }
+
+    @Test
+    fun statusWithPredictionIsAlwaysRunEvenWhenFlagIsPassStopWait() {
+        // 실측(searchBusStationJson, 2026-12-31): flag="PASS" 여도 predictTime1=6·20·15 처럼
+        // 접근 중인 버스의 예측값이 함께 온다. 예측값이 있으면 flag 보다 RUN 이 우선이다.
+        val passRun = EtaLogic.statusFor("PASS", "1", 6)
+        assertEquals(BusStatusKind.RUN, passRun.kind)
+        assertEquals(true, passRun.isRun)
+        assertEquals(true, EtaLogic.statusFor("PASS", "1", 20).isRun)
+        assertEquals(true, EtaLogic.statusFor("STOP", "1", 3).isRun)
+        assertEquals(true, EtaLogic.statusFor("WAIT", "1", 10).isRun)
+        assertEquals(true, EtaLogic.statusFor("PASS", "1", 0).isRun)
+    }
+
+    @Test
+    fun statusFlagOnlyUsedWhenNoPrediction() {
+        // predictTime1 < 0 (예측 없음) 일 때만 flag 를 본다
+        assertEquals(BusStatusKind.PASS, EtaLogic.statusFor("PASS", "1", -1).kind)
+        assertEquals(BusStatusKind.STOP, EtaLogic.statusFor("STOP", "1", -1).kind)
+        assertEquals(BusStatusKind.WAIT, EtaLogic.statusFor("WAIT", "1", -1).kind)
+        assertEquals(BusStatusKind.WAIT, EtaLogic.statusFor("", "0", -1).kind)
+        assertEquals(BusStatusKind.PENDING, EtaLogic.statusFor("", "1", -1).kind)
+        // 기본 인자(predictTime1 = -1)와 명시 -1 이 같다
+        assertEquals(BusStatusKind.PASS, EtaLogic.statusFor("PASS", "1").kind)
     }
 
     @Test
