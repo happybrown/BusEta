@@ -4,6 +4,11 @@
   Row 1 헤더: 브랜드 · 기준 시각 · 작은 ↻ 버튼
   Row 2 히어로: 노선/유형/정류장 · 큰 도착 시간 + 빈좌석 배지 (weight=1 로 남는 높이를 세로 가운데에 씀)
   Row 3 푸터: 얇은 구분선 · 다음 차 한 줄 + 남은 정류장 힌트
+
+  RemoteViews 제약: 위젯 레이아웃에는 @RemoteView 로 등록된 클래스(LinearLayout·FrameLayout·TextView 등)만
+  쓸 수 있다. android.view.View(구분선·여백용 <View>)는 인플레이트가 거부되어
+  "위젯을 추가할 수 없습니다"로 실패하므로 절대 넣지 않는다 (WidgetLayoutSafetyTest 가 검사).
+  기본 텍스트·배지(직행 · 23석 여유)는 위젯 선택 화면 미리보기용이며 런타임에 그대로 덮어쓴다.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -12,9 +17,9 @@
     android:background="@drawable/widget_bg_dark"
     android:orientation="vertical"
     android:paddingStart="14dp"
-    android:paddingTop="7dp"
+    android:paddingTop="8dp"
     android:paddingEnd="14dp"
-    android:paddingBottom="7dp">
+    android:paddingBottom="8dp">
 
     <!-- Row 1: 헤더 -->
     <LinearLayout
@@ -34,21 +39,19 @@
             android:textSize="10.5sp"
             android:textStyle="bold" />
 
+        <!-- weight=1 로 남는 가로를 먹여 ↻ 버튼을 오른쪽 끝에 붙인다 (여백용 <View> 불필요) -->
         <TextView
             android:id="@+id/widget_updated"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text="10:24 기준"
             android:textColor="#9FB0C6"
             android:textSize="9.5sp" />
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
 
         <TextView
             android:id="@+id/widget_refresh"
@@ -68,7 +71,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="1dp"
+        android:layout_marginTop="2dp"
         android:layout_weight="1"
         android:gravity="center_vertical"
         android:orientation="horizontal">
@@ -112,19 +115,18 @@
                     android:text="직행"
                     android:textColor="#FBBF24"
                     android:textSize="9sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_station"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="정류장을 골라 주세요"
+                android:text="판교역 · 낙생육교 방면"
                 android:textColor="#DCE7F5"
                 android:textSize="10.5sp" />
         </LinearLayout>
@@ -152,25 +154,24 @@
                 android:id="@+id/widget_seat"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
                 android:background="@drawable/widget_seat_ok"
                 android:fontFeatureSettings="tnum"
                 android:includeFontPadding="false"
                 android:maxLines="1"
                 android:paddingStart="8dp"
-                android:paddingTop="2dp"
+                android:paddingTop="3dp"
                 android:paddingEnd="8dp"
-                android:paddingBottom="2dp"
+                android:paddingBottom="3dp"
                 android:text="23석 여유"
                 android:textColor="#04211F"
                 android:textSize="9.5sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Row 3: 구분선 + 다음 차 -->
-    <View
+    <!-- Row 3: 구분선 + 다음 차 (FrameLayout 은 @RemoteView 라 RemoteViews 에서 안전. 배경색은 런타임에 setBackgroundColor 로 덮어쓴다) -->
+    <FrameLayout
         android:id="@+id/widget_divider"
         android:layout_width="match_parent"
         android:layout_height="1dp"
@@ -179,7 +180,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
+        android:layout_marginTop="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
