@@ -19,8 +19,13 @@ android {
     }
 
     defaultConfig {
-        // 기존 설치(버스 도착 알림 v0.4.0)와 서명 키를 그대로 이어 쓰기 위해 유지한다.
-        applicationId = "com.happybrown.busarrival"
+        // v0.7.2: 사용자 요청으로 applicationId 를 com.brown.buseta 로 바꿨다.
+        // 기존 설치(com.happybrown.busarrival, 버스 도착 알림)와는 다른 앱으로 설치된다
+        // (기존 앱은 지우지 않는 한 그대로 남고 설정도 자동으로 넘어오지 않는다 —
+        //  기존 앱에서 JSON 백업을 내보낸 뒤 새 앱에서 가져와야 한다).
+        // 서명 키는 기존 릴리스와 같은 BUSARRIVAL_KEYSTORE_* 시크릿을 그대로 쓴다.
+        // 코드가 사는 namespace(com.happybrown.busarrival)는 그대로 두어 패키지 이동을 피했다.
+        applicationId = "com.brown.buseta"
         minSdk = 26
         targetSdk = 35
         versionCode = appVersionCode

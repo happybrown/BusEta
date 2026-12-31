@@ -36,7 +36,7 @@ class ArrivalWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        const val ACTION_REFRESH = "com.happybrown.busarrival.action.WIDGET_REFRESH"
+        const val ACTION_REFRESH = "com.brown.buseta.action.WIDGET_REFRESH"
     }
 }
 
