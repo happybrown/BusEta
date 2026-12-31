@@ -536,6 +536,7 @@ class MainActivity : StyledActivity() {
             prefs.enabled = it
             updateBanner()
             AlertWorker.armNextWindow(applicationContext)
+            GeofenceManager.sync(applicationContext)
         })
         if (s == null) {
             quickCard.visibility = View.GONE
@@ -597,6 +598,8 @@ class MainActivity : StyledActivity() {
         resumed = true
         renderPermissions()
         captureLocation()
+        // 앱을 열 때마다 지금 설정 기준으로 지오펜스를 다시 맞춘다 (설정 변경·권한 부여를 반영)
+        GeofenceManager.sync(applicationContext)
         reload(refetch = true)
         applyRefreshSubtitle()
         if (currentTab == TAB_STOPS) stopsPanel.refresh()
@@ -654,6 +657,7 @@ class MainActivity : StyledActivity() {
                 checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
             ) {
                 captureLocation()
+                GeofenceManager.sync(applicationContext)
             }
             renderPermissions()
             if (::settingsPanel.isInitialized) settingsPanel.refresh()
@@ -868,6 +872,7 @@ class MainActivity : StyledActivity() {
         if (::stopsPanel.isInitialized) stopsPanel.refresh()
         // 알림 켜기/끄기·공휴일 설정이 바뀌면 다음 시간대 예약도 다시 잡는다
         AlertWorker.armNextWindow(applicationContext)
+        GeofenceManager.sync(applicationContext)
     }
 
     private fun applyRefreshSubtitle() {
