@@ -145,6 +145,8 @@ class MainActivity : StyledActivity() {
         AlertWorker.ensurePeriodic(this)
         Notify.ensureChannels(this)
         currentTab = savedInstanceState?.getInt(KEY_TAB, TAB_MONITOR)?.coerceIn(0, TAB_COUNT - 1) ?: TAB_MONITOR
+        // 홈 화면 위젯(핵심·상세)을 눌러 열면 어느 탭에 있었든 모니터링 탭으로 연다
+        if (intent?.getBooleanExtra(EXTRA_FROM_WIDGET, false) == true) currentTab = TAB_MONITOR
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1293,5 +1295,7 @@ class MainActivity : StyledActivity() {
         const val TAB_STOPS = 1
         const val TAB_SETTINGS = 2
         private const val TAB_COUNT = 3
+        /** 위젯 카드를 눌러 열었을 때 true — 모니터링 탭으로 연다 */
+        const val EXTRA_FROM_WIDGET = "from_widget"
     }
 }

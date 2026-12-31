@@ -15,13 +15,14 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 
-/** 홈 화면 위젯: 지금 시간대에 맞는(없으면 고정·가까운·첫) 정류장의 다음 버스 도착 시간. 선택 로직은 StopSelector 하나를 앱과 함께 쓴다. */
+/**
+ * 홈 화면 '버스에타 · 상세' 위젯 (4×2): 지금 시간대에 맞는(없으면 고정·가까운·첫) 정류장의
+ * 노선·도착 시간·빈좌석·다음 차를 보여 준다. 선택 로직은 StopSelector 하나를 앱과 함께 쓴다.
+ * 같은 데이터·갱신 파이프라인(WidgetSnapshot · WidgetRefreshWorker · WidgetUpdater)을 핵심 위젯과 함께 쓴다.
+ */
 class ArrivalWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         WidgetUpdater.updateAllWidgets(context)
@@ -40,7 +41,25 @@ class ArrivalWidgetProvider : AppWidgetProvider() {
     }
 }
 
-/** 위젯 새로고침 버튼: WorkManager OneTime 작업으로 HTTP 를 마저 끝낸다 */
+/**
+ * 홈 화면 '버스에타 · 핵심' 위젯 (2×1 / 가로로 늘려 3×1): 노선 번호·도착 시간·빈좌석만 담은 작은 판.
+ * 상세 위젯과 같은 스냅샷을 읽고, ↻ 갱신도 같은 작업(WidgetRefreshWorker)을 쓴다.
+ */
+class CompactWidgetProvider : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        WidgetUpdater.updateAllWidgets(context)
+        WidgetUpdater.enqueueRefresh(context, showRefreshing = false)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ArrivalWidgetProvider.ACTION_REFRESH) {
+            WidgetUpdater.onRefreshTap(context)
+        }
+    }
+}
+
+/** 위젯 새로고침 버튼: WorkManager OneTime 작업으로 HTTP 를 마저 끝낸다 (두 위젯 공용) */
 class WidgetRefreshWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         try {
@@ -63,23 +82,39 @@ object WidgetUpdater {
     @Volatile
     private var lastTapAt = 0L
 
-    private fun widgetIds(ctx: Context): IntArray = try {
+    private fun idsFor(ctx: Context, cls: Class<*>): IntArray = try {
         val mgr = AppWidgetManager.getInstance(ctx)
-        mgr.getAppWidgetIds(ComponentName(ctx, ArrivalWidgetProvider::class.java))
+        mgr.getAppWidgetIds(ComponentName(ctx, cls))
     } catch (e: Exception) {
         IntArray(0)
     }
 
-    fun hasWidgets(ctx: Context): Boolean = widgetIds(ctx).isNotEmpty()
+    /** 상세 위젯(ArrivalWidgetProvider) 인스턴스 id 목록 */
+    fun detailWidgetIds(ctx: Context): IntArray = idsFor(ctx, ArrivalWidgetProvider::class.java)
 
+    /** 핵심 위젯(CompactWidgetProvider) 인스턴스 id 목록 */
+    fun compactWidgetIds(ctx: Context): IntArray = idsFor(ctx, CompactWidgetProvider::class.java)
+
+    /** 어느 한 종류라도 홈 화면에 놓여 있으면 true */
+    fun hasWidgets(ctx: Context): Boolean =
+        detailWidgetIds(ctx).isNotEmpty() || compactWidgetIds(ctx).isNotEmpty()
+
+    /** 두 위젯 모두 같은 스냅샷에서 다시 그린다 */
     fun updateAllWidgets(ctx: Context) {
         try {
-            val ids = widgetIds(ctx)
-            if (ids.isEmpty()) return
+            val detailIds = detailWidgetIds(ctx)
+            val compactIds = compactWidgetIds(ctx)
+            if (detailIds.isEmpty() && compactIds.isEmpty()) return
             val mgr = AppWidgetManager.getInstance(ctx)
             val p = Prefs(ctx)
-            val views = buildViews(ctx, p)
-            for (id in ids) mgr.updateAppWidget(id, views)
+            if (detailIds.isNotEmpty()) {
+                val detail = buildDetailViews(ctx, p)
+                for (id in detailIds) mgr.updateAppWidget(id, detail)
+            }
+            if (compactIds.isNotEmpty()) {
+                val compact = buildCompactViews(ctx, p)
+                for (id in compactIds) mgr.updateAppWidget(id, compact)
+            }
         } catch (e: Exception) {
             // 위젯 갱신 실패는 앱 동작에 영향을 주지 않는다
         }
@@ -95,7 +130,7 @@ object WidgetUpdater {
         }
     }
 
-    /** 탭 즉시: 마지막 정상값은 그대로 두고 '↻ 갱신 중…' 상태로 먼저 그린다 */
+    /** 탭 즉시: 마지막 정상값은 그대로 두고 '갱신 중…' 상태로 먼저 그린다 */
     private fun markRefreshing(ctx: Context, now: Long) {
         val p = Prefs(ctx)
         val marked = WidgetSnapshot.startRefreshing(p.widgetSnapshot(), now)
@@ -230,165 +265,167 @@ object WidgetUpdater {
         updateAllWidgets(app)
     }
 
-    fun buildViews(ctx: Context, p: Prefs): RemoteViews {
-        val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+    // ───────────────────────────── 상세 위젯 (4×2) ─────────────────────────────
+
+    private fun isNight(ctx: Context): Boolean =
+        (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+
+    /** 빈좌석 배지 색·배경: 만석(코랄) / 1~5석(앰버) / 여유(틸) / 정보 없음(중립 칩) */
+    private fun applySeatStyle(
+        rv: RemoteViews,
+        viewId: Int,
+        urgency: SeatUrgency,
+        neutral: Boolean,
+        night: Boolean,
+        subColor: Int
+    ) {
+        if (neutral) {
+            rv.setInt(viewId, "setBackgroundResource", if (night) R.drawable.widget_chip_dark else R.drawable.widget_chip_light)
+            rv.setTextColor(viewId, subColor)
+            return
+        }
+        when (urgency) {
+            SeatUrgency.FULL -> {
+                rv.setInt(viewId, "setBackgroundResource", R.drawable.widget_seat_full)
+                rv.setTextColor(viewId, 0xFFFFFFFF.toInt())
+            }
+            SeatUrgency.LOW -> {
+                rv.setInt(viewId, "setBackgroundResource", R.drawable.widget_seat_low)
+                rv.setTextColor(viewId, 0xFF201500.toInt())
+            }
+            SeatUrgency.AVAILABLE -> {
+                rv.setInt(viewId, "setBackgroundResource", R.drawable.widget_seat_ok)
+                rv.setTextColor(viewId, 0xFF04211F.toInt())
+            }
+            SeatUrgency.UNKNOWN -> {
+                rv.setInt(viewId, "setBackgroundResource", if (night) R.drawable.widget_chip_dark else R.drawable.widget_chip_light)
+                rv.setTextColor(viewId, subColor)
+            }
+        }
+    }
+
+    fun buildDetailViews(ctx: Context, p: Prefs): RemoteViews {
+        val night = isNight(ctx)
         val rv = RemoteViews(ctx.packageName, R.layout.widget_buseta)
 
         val brand = if (night) 0xFFFBBF24.toInt() else 0xFFB45309.toInt()
-        val main = if (night) 0xFFF5F8FC.toInt() else 0xFF0F1A2B.toInt()
+        val main = if (night) 0xFFFFFFFF.toInt() else 0xFF0F1A2B.toInt()
+        val stationColor = if (night) 0xFFDCE7F5.toInt() else 0xFF22314A.toInt()
         val sub = if (night) 0xFF9FB0C6.toInt() else 0xFF5B6B82.toInt()
+        val hint = if (night) 0xFF7C8DA6.toInt() else 0xFF7A8AA0.toInt()
         val accent = if (night) 0xFFFBBF24.toInt() else 0xFFD97706.toInt()
         val chipText = if (night) 0xFFFBBF24.toInt() else 0xFFB45309.toInt()
+        val divider = if (night) 0xFF1E2A3F.toInt() else 0xFFDCE7F2.toInt()
 
         rv.setInt(R.id.widget_root, "setBackgroundResource", if (night) R.drawable.widget_bg_dark else R.drawable.widget_bg_light)
         rv.setTextColor(R.id.widget_brand, brand)
         rv.setTextColor(R.id.widget_updated, sub)
         rv.setTextColor(R.id.widget_route, main)
-        rv.setTextColor(R.id.widget_station, if (night) 0xFFDCE7F5.toInt() else 0xFF22314A.toInt())
-        rv.setTextColor(R.id.widget_meta, sub)
+        rv.setTextColor(R.id.widget_station, stationColor)
+        rv.setTextColor(R.id.widget_next, sub)
+        rv.setTextColor(R.id.widget_hint, hint)
         rv.setTextColor(R.id.widget_eta, accent)
         rv.setInt(R.id.widget_refresh, "setBackgroundResource", if (night) R.drawable.widget_btn_dark else R.drawable.widget_btn_light)
         rv.setTextColor(R.id.widget_refresh, if (night) 0xFFFFFFFF.toInt() else 0xFF0A5BC4.toInt())
         rv.setInt(R.id.widget_type, "setBackgroundResource", if (night) R.drawable.widget_chip_dark else R.drawable.widget_chip_light)
         rv.setTextColor(R.id.widget_type, chipText)
+        rv.setInt(R.id.widget_divider, "setBackgroundColor", divider)
 
-        val now = System.currentTimeMillis()
-        val snap = p.widgetSnapshot()
-        if (snap == null) {
-            rv.setTextViewText(R.id.widget_route, "버스에타")
-            rv.setTextViewTextSize(R.id.widget_eta, TypedValue.COMPLEX_UNIT_SP, 26f)
-            rv.setFloat(R.id.widget_eta, "setAlpha", 1f)
-            rv.setTextViewText(R.id.widget_eta, "—")
-            rv.setTextViewText(R.id.widget_station, "정류장을 추가하고 도착 시간을 확인하세요")
-            rv.setTextViewText(R.id.widget_meta, "탭하면 앱이 열려요")
-            rv.setTextViewText(R.id.widget_updated, "")
-            rv.setTextViewText(R.id.widget_refresh, "↻ 갱신")
-            rv.setViewVisibility(R.id.widget_type, View.GONE)
-            rv.setViewVisibility(R.id.widget_seat, View.GONE)
+        val d = WidgetText.resolve(p.widgetSnapshot(), System.currentTimeMillis())
+
+        rv.setTextViewText(R.id.widget_route, d.routeDetail)
+        if (d.routeType != null) {
+            rv.setViewVisibility(R.id.widget_type, View.VISIBLE)
+            rv.setTextViewText(R.id.widget_type, d.routeType)
         } else {
-            rv.setTextViewText(R.id.widget_route, (if (snap.routeNm.isEmpty()) "노선" else snap.routeNm) + "번")
-            val cat = RouteTypes.label(snap.routeTypeCd)
-            if (cat != null) {
-                rv.setViewVisibility(R.id.widget_type, View.VISIBLE)
-                rv.setTextViewText(R.id.widget_type, cat)
-            } else {
-                rv.setViewVisibility(R.id.widget_type, View.GONE)
-            }
+            rv.setViewVisibility(R.id.widget_type, View.GONE)
+        }
+        rv.setTextViewText(R.id.widget_station, d.stationLine)
 
-            val status = EtaLogic.statusForKey(snap.status)
-            val hasLive = snap.etaMin >= 0
-            val hasLastGood = !hasLive && snap.lastGoodEtaMin >= 0
-            val showEta = when {
-                hasLive -> snap.etaMin
-                hasLastGood -> snap.lastGoodEtaMin
-                else -> -1
-            }
-            val dimmed = snap.refreshing || snap.error.isNotEmpty() || !hasLive
+        rv.setTextViewText(R.id.widget_eta, d.etaDetail)
+        rv.setTextViewTextSize(R.id.widget_eta, TypedValue.COMPLEX_UNIT_SP, d.etaDetailSizeSp)
+        rv.setFloat(R.id.widget_eta, "setAlpha", d.etaAlpha)
+        rv.setTextViewText(R.id.widget_updated, d.updatedDetail)
+        rv.setFloat(R.id.widget_refresh, "setAlpha", if (d.refreshing) 0.5f else 1f)
 
-            if (showEta >= 0) {
-                // 도착 예정값 표시 (실패·PASS 뒤에는 마지막 정상값을 흐리게 + 나이/상태 문구)
-                rv.setTextViewText(R.id.widget_eta, if (showEta <= 0) "곧 도착" else "${showEta}분 후")
-                rv.setTextViewTextSize(R.id.widget_eta, TypedValue.COMPLEX_UNIT_SP, 26f)
-                rv.setFloat(R.id.widget_eta, "setAlpha", if (dimmed) 0.55f else 1f)
-
-                val meta = when {
-                    snap.refreshing -> "갱신 중…"
-                    snap.error.isNotEmpty() -> listOfNotNull(
-                        EtaLogic.ageLabel(snap.lastGoodAt, now).ifEmpty { null },
-                        if (snap.error.contains("반경 밖")) snap.error else "갱신 실패 · ↻ 재시도"
-                    ).joinToString(" · ")
-                    !hasLive -> listOfNotNull(
-                        EtaLogic.ageLabel(snap.lastGoodAt, now).ifEmpty { null },
-                        status.badge.ifEmpty { "확인 중" }
-                    ).joinToString(" · ")
-                    else -> listOfNotNull(
-                        EtaLogic.stopsLabel(snap.locationNo1),
-                        snap.stationNm1.takeIf { it.isNotEmpty() }?.let { "지금 $it" },
-                        if (snap.nextMin2 > 0) "다음 ${snap.nextMin2}분" else null
-                    ).joinToString(" · ").ifEmpty { "실시간 도착 정보" }
-                }
-                rv.setTextViewText(R.id.widget_meta, meta)
-
-                val seatVal = if (hasLive) snap.remainSeat1 else snap.lastGoodRemainSeat1
-                if (seatVal >= 0) {
-                    val seatUrgency = SeatLogic.urgency(seatVal)
-                    rv.setViewVisibility(R.id.widget_seat, View.VISIBLE)
-                    rv.setTextViewText(R.id.widget_seat, SeatLogic.badgeLabel(seatVal) ?: "좌석 정보 없음")
-                    rv.setFloat(R.id.widget_seat, "setAlpha", if (dimmed) 0.55f else 1f)
-                    when (seatUrgency) {
-                        SeatUrgency.FULL -> {
-                            rv.setInt(R.id.widget_seat, "setBackgroundResource", R.drawable.widget_seat_full)
-                            rv.setTextColor(R.id.widget_seat, 0xFFFFFFFF.toInt())
-                        }
-                        SeatUrgency.LOW -> {
-                            rv.setInt(R.id.widget_seat, "setBackgroundResource", R.drawable.widget_seat_low)
-                            rv.setTextColor(R.id.widget_seat, 0xFF201500.toInt())
-                        }
-                        SeatUrgency.AVAILABLE -> {
-                            rv.setInt(R.id.widget_seat, "setBackgroundResource", R.drawable.widget_seat_ok)
-                            rv.setTextColor(R.id.widget_seat, 0xFF04211F.toInt())
-                        }
-                        SeatUrgency.UNKNOWN -> {
-                            rv.setInt(
-                                R.id.widget_seat, "setBackgroundResource",
-                                if (night) R.drawable.widget_chip_dark else R.drawable.widget_chip_light
-                            )
-                            rv.setTextColor(R.id.widget_seat, sub)
-                        }
-                    }
-                } else {
-                    rv.setViewVisibility(R.id.widget_seat, View.GONE)
-                }
-            } else if (snap.error.isEmpty() && !status.isRun) {
-                // PASS / STOP / WAIT / PENDING : 지난 정상값이 없을 때도 상태를 정상 표시한다 (W3)
-                rv.setTextViewText(R.id.widget_eta, status.headline)
-                rv.setTextViewTextSize(R.id.widget_eta, TypedValue.COMPLEX_UNIT_SP, 17f)
-                rv.setFloat(R.id.widget_eta, "setAlpha", if (snap.refreshing) 0.55f else 1f)
-                rv.setTextViewText(R.id.widget_meta, status.hint)
-                rv.setViewVisibility(R.id.widget_seat, View.GONE)
-            } else if (snap.refreshing) {
-                rv.setTextViewText(R.id.widget_eta, "…")
-                rv.setTextViewTextSize(R.id.widget_eta, TypedValue.COMPLEX_UNIT_SP, 26f)
-                rv.setFloat(R.id.widget_eta, "setAlpha", 0.55f)
-                rv.setTextViewText(R.id.widget_meta, "갱신 중…")
-                rv.setViewVisibility(R.id.widget_seat, View.GONE)
-            } else {
-                rv.setTextViewText(R.id.widget_eta, "—")
-                rv.setTextViewTextSize(R.id.widget_eta, TypedValue.COMPLEX_UNIT_SP, 26f)
-                rv.setFloat(R.id.widget_eta, "setAlpha", 1f)
-                rv.setTextViewText(R.id.widget_meta, snap.error.ifEmpty { "도착 정보를 불러오지 못했어요" })
-                rv.setViewVisibility(R.id.widget_seat, View.GONE)
-            }
-
-            val dir = if (snap.directionLabel.isNotEmpty()) " · ${snap.directionLabel}" else ""
-            rv.setTextViewText(R.id.widget_station, "📍 ${snap.stationName}$dir")
-            rv.setTextViewText(
-                R.id.widget_updated,
-                when {
-                    snap.refreshing -> "↻ 갱신 중…"
-                    snap.updatedAt > 0 -> SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(snap.updatedAt)) + " 기준"
-                    else -> ""
-                }
-            )
-            rv.setTextViewText(R.id.widget_refresh, if (snap.refreshing) "갱신 중" else "↻ 갱신")
+        if (d.seatDetail != null || d.seatNeutral) {
+            rv.setViewVisibility(R.id.widget_seat, View.VISIBLE)
+            rv.setTextViewText(R.id.widget_seat, d.seatDetail ?: WidgetText.SEAT_UNKNOWN_DETAIL)
+            rv.setFloat(R.id.widget_seat, "setAlpha", d.seatAlpha)
+            applySeatStyle(rv, R.id.widget_seat, d.seatUrgency, d.seatNeutral, night, sub)
+        } else {
+            rv.setViewVisibility(R.id.widget_seat, View.GONE)
         }
 
+        rv.setTextViewText(R.id.widget_next, d.nextLine)
+        rv.setTextViewText(R.id.widget_hint, d.liveHint)
+        rv.setViewVisibility(R.id.widget_hint, if (d.liveHint.isEmpty()) View.GONE else View.VISIBLE)
+
+        bindClicks(ctx, rv, R.id.widget_refresh, ArrivalWidgetProvider::class.java, 1)
+        return rv
+    }
+
+    // ───────────────────────────── 핵심 위젯 (2×1 / 3×1) ─────────────────────────────
+
+    fun buildCompactViews(ctx: Context, p: Prefs): RemoteViews {
+        val night = isNight(ctx)
+        val rv = RemoteViews(ctx.packageName, R.layout.widget_buseta_compact)
+
+        val main = if (night) 0xFFFFFFFF.toInt() else 0xFF0F1A2B.toInt()
+        val meta = if (night) 0xFF7C8DA6.toInt() else 0xFF7A8AA0.toInt()
+        val sub = if (night) 0xFF9FB0C6.toInt() else 0xFF5B6B82.toInt()
+        val accent = if (night) 0xFFFBBF24.toInt() else 0xFFD97706.toInt()
+
+        rv.setInt(
+            R.id.widget_root, "setBackgroundResource",
+            if (night) R.drawable.widget_compact_bg_dark else R.drawable.widget_compact_bg_light
+        )
+        rv.setTextColor(R.id.compact_route, main)
+        rv.setTextColor(R.id.compact_meta, meta)
+        rv.setTextColor(R.id.compact_eta, accent)
+        rv.setInt(R.id.compact_refresh, "setBackgroundResource", if (night) R.drawable.widget_btn_dark else R.drawable.widget_btn_light)
+        rv.setTextColor(R.id.compact_refresh, if (night) 0xFFFFFFFF.toInt() else 0xFF0A5BC4.toInt())
+
+        val d = WidgetText.resolve(p.widgetSnapshot(), System.currentTimeMillis())
+
+        rv.setTextViewText(R.id.compact_route, d.routeCompact)
+        rv.setTextViewText(R.id.compact_meta, d.metaCompact)
+        rv.setTextViewText(R.id.compact_eta, d.etaCompact)
+        rv.setTextViewTextSize(R.id.compact_eta, TypedValue.COMPLEX_UNIT_SP, d.etaCompactSizeSp)
+        rv.setFloat(R.id.compact_eta, "setAlpha", d.etaAlpha)
+        rv.setFloat(R.id.compact_refresh, "setAlpha", if (d.refreshing) 0.5f else 1f)
+
+        if (d.seatCompact != null) {
+            rv.setViewVisibility(R.id.compact_seat, View.VISIBLE)
+            rv.setTextViewText(R.id.compact_seat, d.seatCompact)
+            rv.setFloat(R.id.compact_seat, "setAlpha", d.seatAlpha)
+            applySeatStyle(rv, R.id.compact_seat, d.seatUrgency, false, night, sub)
+        } else {
+            rv.setViewVisibility(R.id.compact_seat, View.GONE)
+        }
+
+        bindClicks(ctx, rv, R.id.compact_refresh, CompactWidgetProvider::class.java, 2)
+        return rv
+    }
+
+    /** 카드 탭 → 모니터링 탭으로 앱 열기, ↻ 탭 → 그 위젯의 새로고침 broadcast */
+    private fun bindClicks(ctx: Context, rv: RemoteViews, refreshId: Int, providerClass: Class<*>, requestCode: Int) {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val openIntent = PendingIntent.getActivity(
             ctx, 0,
             Intent(ctx, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(MainActivity.EXTRA_FROM_WIDGET, true)
             },
             flags
         )
         rv.setOnClickPendingIntent(R.id.widget_root, openIntent)
         val refreshIntent = PendingIntent.getBroadcast(
-            ctx, 1,
-            Intent(ctx, ArrivalWidgetProvider::class.java).apply { action = ArrivalWidgetProvider.ACTION_REFRESH },
+            ctx, requestCode,
+            Intent(ctx, providerClass).apply { action = ArrivalWidgetProvider.ACTION_REFRESH },
             flags
         )
-        rv.setOnClickPendingIntent(R.id.widget_refresh, refreshIntent)
-        return rv
+        rv.setOnClickPendingIntent(refreshId, refreshIntent)
     }
 }
