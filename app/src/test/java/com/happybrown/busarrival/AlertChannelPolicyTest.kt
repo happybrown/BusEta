@@ -121,6 +121,14 @@ class AlertChannelPolicyTest {
     }
 
     @Test
+    fun clipFollowsRemainingTimeNotThresholdWhenTheyDisagree() {
+        // 폴링이 밀려 기준(20분)을 한참 지나 3분 남았을 때 "이십 분 전이에요"가 나오지 않게 한다
+        assertEquals("voice_5m", VoiceClipLogic.selectClipName(predictTime1 = 3, threshold = 20, remainSeat1 = 23))
+        assertEquals("voice_10m", VoiceClipLogic.selectClipName(predictTime1 = 8, threshold = 5, remainSeat1 = 23))
+        assertEquals("voice_15m", VoiceClipLogic.selectClipName(predictTime1 = 14, threshold = 20, remainSeat1 = 23))
+    }
+
+    @Test
     fun farBusWithoutStandardThresholdFallsBackToDefaultClip() {
         assertEquals("voice_default", VoiceClipLogic.selectClipName(predictTime1 = 24, threshold = 0, remainSeat1 = 23))
         assertEquals("voice_default", VoiceClipLogic.selectClipName(predictTime1 = 60, threshold = 30, remainSeat1 = -1))

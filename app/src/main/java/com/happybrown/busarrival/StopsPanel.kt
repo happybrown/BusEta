@@ -263,7 +263,7 @@ class StopsPanel(private val host: MainActivity, private val prefs: Prefs) {
                 txt = "지금 위치에서 ${host.fmtDist(d)} · 반경 ${host.fmtKm(radius)} 안"
                 col = pal.tealSoftText
             } else {
-                txt = "지금 위치에서 ${host.fmtDist(d)} · 반경 ${host.fmtKm(radius)} 밖이면 오늘 알림을 쉬어요"
+                txt = "지금 위치에서 ${host.fmtDist(d)} · 반경 ${host.fmtKm(radius)} 밖에 있으면 알림을 쉬어요"
                 col = pal.amberSoftText
             }
             c.addView(host.tv(txt, 12f, col).apply { setPadding(0, host.dp(4), 0, 0) })

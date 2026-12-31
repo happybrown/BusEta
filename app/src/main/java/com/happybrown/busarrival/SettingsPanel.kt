@@ -106,7 +106,7 @@ class SettingsPanel(
         // ── 자동 끄기 반경 ──
         val radiusCard = host.card(radiusDp = 24f)
         radiusCard.addView(host.tv("정류장 반경 자동 끄기", 16f, pal.text, true))
-        radiusCard.addView(host.tv("정류장에서 이 반경 밖으로 벗어나면 그날 알림을 쉬어요 (위치 권한 필요)", 12.5f, pal.dim).apply {
+        radiusCard.addView(host.tv("정류장에서 이 반경 밖에 있는 동안은 알림을 쉬어요 (위치 권한 필요)", 12.5f, pal.dim).apply {
             setPadding(0, host.dp(4), 0, host.dp(12))
         })
         radiusCard.addView(chipRows(
@@ -194,7 +194,9 @@ class SettingsPanel(
                 host.openNotificationSettings()
             })
         }
-        val locOk = host.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val locOk =
+            host.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                host.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (locOk) permCard.addView(permStatusRow("📍", "위치", true, null, null))
         else permCard.addView(permStatusRow("📍", "위치", false, "권한 허용") { host.requestLocationPermission() })
         content.addView(permCard, host.lpMatch(top = 14))

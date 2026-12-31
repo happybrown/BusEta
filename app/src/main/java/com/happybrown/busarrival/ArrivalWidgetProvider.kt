@@ -15,6 +15,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import java.util.Calendar
 import java.util.concurrent.Executors
 
@@ -63,7 +64,8 @@ class CompactWidgetProvider : AppWidgetProvider() {
 class WidgetRefreshWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         try {
-            WidgetUpdater.refreshNow(applicationContext)
+            // 사용자가 ↻ 를 직접 누른 경우(manual)는 앱의 수동 새로고침처럼 반경 밖이어도 실제 도착 정보를 받는다
+            WidgetUpdater.refreshNow(applicationContext, manual = inputData.getBoolean(WidgetUpdater.KEY_MANUAL, false))
         } catch (e: Exception) {
             // 실패해도 다음 갱신 때 다시 시도한다
         }
@@ -75,6 +77,12 @@ object WidgetUpdater {
     private const val WORK_NAME = "widget_refresh"
     private const val TAP_DEBOUNCE_MS = 3000L
     private const val STALE_MS = 2 * 60 * 1000L
+
+    /** Worker 입력값: 사용자가 직접 누른 새로고침인지 */
+    const val KEY_MANUAL = "manual"
+
+    /** 앱 화면의 반경 밖 안내와 같은 문구 */
+    const val FAR_ERROR = "정류장 반경 밖에 있어요"
 
     // 화면 갱신(binder 호출)을 메인 스레드 밖에서 처리하기 위한 실행기
     private val exec = Executors.newSingleThreadExecutor()
@@ -145,7 +153,7 @@ object WidgetUpdater {
         if (!shouldAcceptTap(app, now)) return
         lastTapAt = now
         markRefreshing(app, now)
-        enqueueRefresh(app, showRefreshing = false)
+        enqueueRefresh(app, showRefreshing = false, manual = true)
     }
 
     /**
@@ -160,12 +168,14 @@ object WidgetUpdater {
     }
 
     /** 새로고침 작업을 고유 이름으로 하나만 유지한다 (연타해도 큐가 쌓이지 않는다) */
-    fun enqueueRefresh(ctx: Context, showRefreshing: Boolean = true) {
+    fun enqueueRefresh(ctx: Context, showRefreshing: Boolean = true, manual: Boolean = false) {
         val app = ctx.applicationContext
         if (!hasWidgets(app)) return
         if (showRefreshing) markRefreshing(app, System.currentTimeMillis())
         try {
-            val req = OneTimeWorkRequestBuilder<WidgetRefreshWorker>().build()
+            val req = OneTimeWorkRequestBuilder<WidgetRefreshWorker>()
+                .apply { if (manual) setInputData(workDataOf(KEY_MANUAL to true)) }
+                .build()
             WorkManager.getInstance(app).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, req)
         } catch (e: Exception) {
             // WorkManager 를 못 쓰면 실행기로라도 시도
@@ -196,8 +206,21 @@ object WidgetUpdater {
         try { refreshNow(ctx) } catch (e: Exception) { }
     }
 
+    /**
+     * 반경 자동 끄기가 켜져 있고 지금 위치가 정류장 반경 밖이면 오류 스냅샷을 돌려준다.
+     * 앱 화면(자동 갱신)과 같은 기준이라 위젯이 '반경 밖'과 도착 시간을 번갈아 보여 주지 않는다.
+     * 위치가 없거나 오래됐으면(5분 초과) 판정하지 않고 null.
+     */
+    private fun farSnapshot(p: Prefs, s: BusSetting, prev: WidgetSnapshot?, now: Long, loc: Pair<Double, Double>?): WidgetSnapshot? {
+        val radius = p.autoDisableRadiusM
+        if (radius <= 0) return null
+        val at = loc ?: Loc.cached(p, Loc.FRESH_MS)
+        if (LocationGate.farDistance(s, at, radius) == null) return null
+        return WidgetSnapshot.fromFetch(prev, s, null, now, FAR_ERROR)
+    }
+
     @Synchronized
-    fun refreshNow(ctx: Context) {
+    fun refreshNow(ctx: Context, manual: Boolean = false) {
         val app = ctx.applicationContext
         val p = Prefs(app)
         val settings = p.loadSettings()
@@ -210,7 +233,9 @@ object WidgetUpdater {
             updateAllWidgets(app)
             return
         }
-        val snap = fetchSnapshot(app, s, prev, now)
+        // 사용자가 직접 누른 새로고침(manual)은 앱의 수동 새로고침처럼 반경 밖이어도 실제 정보를 받는다
+        val snap = (if (manual) null else farSnapshot(p, s, prev, now, null))
+            ?: fetchSnapshot(app, s, prev, now)
         p.setWidgetSnapshot(snap)
         updateAllWidgets(app)
     }
@@ -250,17 +275,18 @@ object WidgetUpdater {
             updateAllWidgets(app)
             return
         }
-        val snap = if (cache.containsKey(s.stationId)) {
-            val list = cache[s.stationId]
-            if (list == null) {
-                WidgetSnapshot.fromFetch(prev, s, null, now, "도착 정보를 불러오지 못했어요")
+        val snap = farSnapshot(p, s, prev, now, loc)
+            ?: if (cache.containsKey(s.stationId)) {
+                val list = cache[s.stationId]
+                if (list == null) {
+                    WidgetSnapshot.fromFetch(prev, s, null, now, "도착 정보를 불러오지 못했어요")
+                } else {
+                    val a = list.firstOrNull { it.routeId == s.routeId }
+                    WidgetSnapshot.fromFetch(prev, s, a, now, if (a == null) "지금은 이 노선 도착 정보가 없어요" else "")
+                }
             } else {
-                val a = list.firstOrNull { it.routeId == s.routeId }
-                WidgetSnapshot.fromFetch(prev, s, a, now, if (a == null) "지금은 이 노선 도착 정보가 없어요" else "")
+                fetchSnapshot(app, s, prev, now)
             }
-        } else {
-            fetchSnapshot(app, s, prev, now)
-        }
         p.setWidgetSnapshot(snap)
         updateAllWidgets(app)
     }

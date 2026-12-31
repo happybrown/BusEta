@@ -831,6 +831,18 @@ object LocationGate {
         if (s.stationLat == 0.0 || s.stationLng == 0.0) return false
         return ScheduleLogic.isInWindow(s.days, s.startMin, s.endMin, dayOfWeek, minuteOfDay)
     }
+
+    /**
+     * 지금 위치가 정류장 반경 밖이면 그 거리(m), 아니면 null.
+     * 반경 자동 끄기가 꺼져 있거나(radiusM <= 0), 위치를 모르거나, 정류장 좌표가 없으면 판정하지 않는다.
+     * 앱 화면과 위젯이 같은 기준을 쓰도록 여기에 둔다.
+     */
+    fun farDistance(s: BusSetting, loc: Pair<Double, Double>?, radiusM: Int): Double? {
+        if (radiusM <= 0 || loc == null) return null
+        if (s.stationLat == 0.0 || s.stationLng == 0.0) return null
+        val d = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
+        return if (d > radiusM) d else null
+    }
 }
 
 /**
@@ -954,7 +966,9 @@ object GbisParser {
     /** searchRouteJson 응답 → 방향(회차점 순번)과 정류장 목록 */
     fun parseRouteDetail(text: String): RouteDetail? {
         val res = root(text).optJSONObject("result") ?: return null
-        val gg = res.optJSONObject("gg")?.optJSONObject("route")
+        // 노선 유형(routeTypeCd)은 result.gg 에 바로 붙어 있다. gg.route 안의 routeTypeCross 는 다른 값이라 쓰지 않는다.
+        val ggWrap = res.optJSONObject("gg") ?: return null
+        val gg = ggWrap.optJSONObject("route")
         if (gg == null || gg.length() == 0) return null
         val arr = res.optJSONArray("estimateTime") ?: return null
         val stops = ArrayList<StopInfo>()
@@ -974,7 +988,7 @@ object GbisParser {
             startName = startName,
             farName = farName,
             stops = stops,
-            routeTypeCd = str(gg, "routeTypeCross").ifEmpty { str(gg, "routeTypeCd") }
+            routeTypeCd = str(ggWrap, "routeTypeCd").ifEmpty { str(gg, "routeTypeCd") }
         )
     }
 

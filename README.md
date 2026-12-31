@@ -42,6 +42,7 @@
 - **소리·진동 4채널 분리 + 강한 진동 (v0.7.1)**: 소리+진동(`bus_alerts_sv`) / 진동만(`bus_alerts_v`) / 소리만(`bus_alerts_s`) / 무음(`bus_alerts_silent`) / 소리+강한 진동(`bus_alerts_sv_strong`) / 강한 진동만(`bus_alerts_v_strong`) 채널로 나눠, 소리만 꺼도 진동은 그대로 울림. 진동 패턴은 기본 `[0,220,140,220]`(짧게 두 번) · 강하게 `[0,500,150,500,150,500]`(길게 세 번)
 - **음성 안내 (v0.7.1, v0.7.2 재생 수정)**: 안드로이드 로컬 TTS 대신 미리 녹음한 7개 클립(`res/raw/voice_*.mp3` — 곧 도착/5·10·15·20분 전/기본/만석)을 `MediaPlayer`로 재생. `VoiceClipLogic.selectClipName(predictTime1, threshold, remainSeat1)` 순수 로직으로 상황에 맞는 클립을 고르고, 기본은 꺼짐(false). v0.7.2부터 `MediaPlayer`를 직접 만들어 `setAudioAttributes` → `openRawResourceFd`+`setDataSource` → `prepareAsync` → `start` 순서로 재생(세션 ID 0 을 넘기던 `MediaPlayer.create` 제거). 미리 듣기는 `USAGE_MEDIA`로 재생해 진동·무음 모드에서도 들리고, 볼륨이 0이면 `미디어 볼륨을 높여 주세요` 안내와 함께 재생 실패 시 토스트로 알림. 실제 도착 알림은 `USAGE_NOTIFICATION_EVENT`로 알림 볼륨·방해금지를 존중
 - **1회 알림** 및 백그라운드 작업은 WorkManager 로 시간대 안에서 1~3분 간격으로 확인
+- **점검 수정 (v0.7.6)**: 위젯도 앱과 같은 반경 판정을 따르고(반경 밖이면 `정류장 반경 밖에 있어요`), 반경 안내 문구를 실제 동작(반경 밖에 있는 동안만 알림을 쉼)에 맞춤. 노선 상세의 노선 유형을 `result.gg.routeTypeCd` 에서 읽도록 고침(`routeTypeCross` 오독 수정), `AlertWorker` 재예약을 `APPEND_OR_REPLACE` 로 바꿔 실행 중인 자기 작업을 취소하지 않게 함, 시작과 끝 시각이 같은 설정 저장 차단, 음성 클립을 기준이 아니라 남은 시간으로 선택, 1회 알림이 전역 `알림 받기` 를 따르게 함, 공휴일·오늘만 건너뛰기 날 상단 배너 정리, 다음 차 `곧 도착` 표시, 대략적 위치만 허용해도 권한 배너를 띄우지 않음
 
 ## 데이터
 

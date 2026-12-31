@@ -222,4 +222,30 @@ class LocationGateTest {
         // 화요일 08:30 — a·b 둘 다 반경 판정 필요, c 는 시간대 밖 → 조회는 한 번만
         assertEquals(1, runWorkerLoop(listOf(evening, a, b), true, false, false, 3, 8 * 60 + 30) { 37.42 to 126.99 })
     }
+
+    // ── 반경 밖 거리 판정 (앱 화면·위젯 공용) ──
+
+    @Test
+    fun farDistanceNullWhenRadiusOffOrNoLocation() {
+        val s = setting(lat = 37.42, lng = 126.99)
+        val near = 37.42 to 126.99
+        assertNull(LocationGate.farDistance(s, near, 0))
+        assertNull(LocationGate.farDistance(s, null, 2000))
+    }
+
+    @Test
+    fun farDistanceNullWhenStationHasNoCoordinates() {
+        val s = setting(lat = 0.0, lng = 0.0)
+        assertNull(LocationGate.farDistance(s, 37.42 to 126.99, 2000))
+    }
+
+    @Test
+    fun farDistanceReportsDistanceOutsideRadiusOnly() {
+        val s = setting(lat = 37.42, lng = 126.99)
+        // 정류장 바로 위 → 반경 안
+        assertNull(LocationGate.farDistance(s, 37.42 to 126.99, 2000))
+        // 위도 0.03도(약 3.3km) 북쪽 → 2km 반경 밖
+        val d = LocationGate.farDistance(s, 37.45 to 126.99, 2000)
+        assertTrue(d != null && d > 2000.0)
+    }
 }

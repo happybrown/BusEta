@@ -69,7 +69,7 @@ data class BusSetting(
 data class GlobalSettings(
     val themeMode: Int = 0,          // 0 시스템, 1 라이트, 2 다크
     val refreshSec: Int = 30,        // 자동 새로고침 간격(초)
-    val locationOff: Boolean = true, // 정류장 반경 밖이면 그날 알림 끄기 사용
+    val locationOff: Boolean = true, // 정류장 반경 밖이면 알림 쉬기 사용
     val radiusM: Int = 2000,         // 자동 끄기 반경(m)
     val soundOn: Boolean = true,     // 알림 소리
     val vibrateOn: Boolean = true,   // 알림 진동

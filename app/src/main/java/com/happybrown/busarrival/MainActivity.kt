@@ -661,7 +661,9 @@ class MainActivity : StyledActivity() {
         }
 
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fine) {
+        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        // '대략적 위치'만 허용해도 위치 기능(반경 판정·주변 정류장)은 동작하므로 배너를 띄우지 않는다
+        if (!fine && !coarse) {
             cards.add(permBanner("📍", "위치 권한이 꺼져 있어요", "권한 허용") { requestLocationPermission() })
         }
 
@@ -782,10 +784,8 @@ class MainActivity : StyledActivity() {
 
     /** 현재 위치가 반경 밖이면 그 거리(m), 아니면 null. 오래된 위치면 판정하지 않는다 */
     private fun farDistance(s: BusSetting): Double? {
-        val radius = prefs.autoDisableRadiusM
-        if (radius <= 0 || !hasFreshLoc()) return null
-        val d = distTo(s) ?: return null
-        return if (d > radius) d else null
+        if (!hasFreshLoc()) return null
+        return LocationGate.farDistance(s, myLoc, prefs.autoDisableRadiusM)
     }
 
     // ───────────────────────── 탭 간 공용 ─────────────────────────
@@ -1110,6 +1110,8 @@ class MainActivity : StyledActivity() {
 
     private fun handleOneOffs(s: BusSetting, a: Arrival?) {
         if (a == null) return
+        // 전역 '알림 받기'를 끈 상태에서는 앱을 열고 있어도 1회 알림을 울리지 않는다 (AlertWorker 와 같은 기준)
+        if (!prefs.enabled) return
         val nowMs = System.currentTimeMillis()
         val hit = prefs.oneOffs()
             .filter { it.settingId == s.id && OneOffLogic.isActive(it, nowMs) }
@@ -1218,7 +1220,7 @@ class MainActivity : StyledActivity() {
             if (a.firstTime.isNotEmpty() && a.lastTime.isNotEmpty()) "첫차 ${a.firstTime} · 막차 ${a.lastTime}" else null
         ).joinToString(" · ")
 
-        if (a.predictTime2 > 0) {
+        if (a.predictTime2 >= 0) {
             nextWrap.visibility = View.VISIBLE
             nextBody.removeAllViews()
             val row = LinearLayout(this).apply {
@@ -1226,7 +1228,7 @@ class MainActivity : StyledActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            left.addView(tv("${a.predictTime2}분 후", 20f, pal.text, true, tnum = true))
+            left.addView(tv(if (a.predictTime2 == 0) "곧 도착" else "${a.predictTime2}분 후", 20f, pal.text, true, tnum = true))
             left.addView(tv(listOfNotNull(
                 EtaLogic.stopsLabel(a.locationNo2),
                 a.stationNm2.ifEmpty { null }
@@ -1247,15 +1249,24 @@ class MainActivity : StyledActivity() {
         val s = heroSetting
         val t = arrival?.predictTime1 ?: -1
         val far = s != null && farDistance(s) != null
-        val hit = if (prefs.enabled && t >= 0 && s != null && !far) EtaLogic.nextThresholdHit(s.alertMins, t) else null
+        val today = ScheduleLogic.dateKey(Calendar.getInstance())
+        val holiday = prefs.enabled && prefs.skipHolidays && Holidays.isHoliday(today)
+        val resting = s != null && ScheduleLogic.isRestingToday(prefs.stateOf(s.id), today)
+        // 공휴일·오늘만 건너뛰기로 쉬는 날에는 '나갈 준비하세요' 배너를 띄우지 않는다
+        val hit = if (prefs.enabled && t >= 0 && s != null && !far && !holiday && !resting) {
+            EtaLogic.nextThresholdHit(s.alertMins, t)
+        } else null
         if (hit != null) {
             banner.text = "⏰ ${hit}분 전이에요 — 나갈 준비하세요"
             banner.visibility = View.VISIBLE
         } else if (farHint.isNotEmpty()) {
             banner.text = farHint
             banner.visibility = View.VISIBLE
-        } else if (prefs.enabled && prefs.skipHolidays && Holidays.isHoliday(ScheduleLogic.dateKey(Calendar.getInstance()))) {
+        } else if (holiday) {
             banner.text = "🎉 오늘은 공휴일이라 알림을 쉬어요"
+            banner.visibility = View.VISIBLE
+        } else if (resting) {
+            banner.text = "⏸ 오늘은 알림을 쉬어요"
             banner.visibility = View.VISIBLE
         } else {
             banner.visibility = View.GONE

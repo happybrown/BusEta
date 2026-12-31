@@ -88,26 +88,20 @@ object VoiceClipLogic {
         CLIP_SOON, CLIP_5M, CLIP_10M, CLIP_15M, CLIP_20M, CLIP_DEFAULT, CLIP_FULL
     )
 
-    /** 기준 알림(분) → 그 상황의 클립 */
-    private val THRESHOLD_CLIPS: Map<Int, String> = mapOf(
-        5 to CLIP_5M,
-        10 to CLIP_10M,
-        15 to CLIP_15M,
-        20 to CLIP_20M
-    )
-
     /**
      * 지금 상황에 맞는 음성 클립 이름을 고른다.
      * 1) 곧(5분 이내) 도착인데 만석(0석)이면 → voice_full
      * 2) 1분 이하(곧 도착) → voice_soon
-     * 3) 기준 시간이 5/10/15/20분 중 하나면 그 클립 → voice_5m / 10m / 15m / 20m
-     * 4) 그 밖(1회 알림 3·1분, 30분 기준 등)이면 남은 시간으로 고른다:
+     * 3) 그 밖에는 **남은 시간**으로 고른다:
      *    <=6 → voice_5m, <=12 → voice_10m, <=17 → voice_15m, <=23 → voice_20m, 그보다 멀면 voice_default
+     *
+     * 기준 알림(threshold)으로 클립을 고르지 않는 이유: 폴링이 밀려 기준을 한 번에 여러 개 지나치면
+     * (예: 20분 기준 하나뿐인데 3분 남은 뒤에 울리면) "이십 분 전이에요"가 나와 실제와 어긋난다.
+     * 남은 시간 구간으로 고르면 기준이 5/10/15/20분일 때는 그 기준 클립과 같은 결과가 나온다.
      */
     fun selectClipName(predictTime1: Int, threshold: Int = 0, remainSeat1: Int = -1): String {
         if (remainSeat1 == 0 && predictTime1 <= 5) return CLIP_FULL
         if (predictTime1 <= 1) return CLIP_SOON
-        THRESHOLD_CLIPS[threshold]?.let { return it }
         return when {
             predictTime1 <= 6 -> CLIP_5M
             predictTime1 <= 12 -> CLIP_10M

@@ -296,9 +296,9 @@ class EditActivity : StyledActivity() {
 
     private fun renderGeoLine() {
         geoLine.text = when {
-            stationName.isEmpty() -> "정류장을 고르면 위치를 확인해요 (반경 밖으로 벗어나면 그날 알림을 쉬어요)"
+            stationName.isEmpty() -> "정류장을 고르면 위치를 확인해요 (반경 밖에 있으면 알림을 쉬어요)"
             stationLat != 0.0 && stationLng != 0.0 ->
-                "📍 정류장 위치 확인됨 (${String.format(Locale.KOREA, "%.3f, %.3f", stationLat, stationLng)}) · 반경 밖으로 벗어나면 그날 알림을 멈춰요"
+                "📍 정류장 위치 확인됨 (${String.format(Locale.KOREA, "%.3f, %.3f", stationLat, stationLng)}) · 반경 밖에 있으면 알림을 쉬어요"
             else -> "📍 정류장 위치를 찾지 못했어요 · 이 설정은 반경 자동 끄기를 건너뛰어요"
         }
     }
@@ -310,7 +310,11 @@ class EditActivity : StyledActivity() {
         lines.add("정류장  " + stationName.ifEmpty { "—" })
         lines.add("방향  " + directionLabel.ifEmpty { "—" })
         lines.add("시간  " + ScheduleLogic.daySummary(days) + " " + fmt(startMin) + " ~ " + fmt(endMin) +
-            if (endMin <= startMin && startMin != endMin) "  (자정 넘김)" else "")
+            when {
+                endMin < startMin -> "  (자정 넘김)"
+                endMin == startMin -> "  (같은 시각은 알림 없음)"
+                else -> ""
+            })
         lines.add("알림  " + if (alertMins.isEmpty()) "기준 없음"
         else alertMins.sortedDescending().joinToString(" · ") { "${it}분" } + " 전")
         summaryBody.text = lines.joinToString("\n")
@@ -644,6 +648,11 @@ class EditActivity : StyledActivity() {
         }
         if (alertMins.isEmpty()) {
             Toast.makeText(this, "알림 기준을 하나 이상 골라 주세요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 시작과 끝이 같으면 빈 시간대로 보고 알림을 울리지 않는다(ScheduleLogic.isInWindow). 저장 전에 막는다.
+        if (startMin == endMin) {
+            Toast.makeText(this, "시작과 끝 시각이 같으면 알림이 울리지 않아요. 시간을 다르게 골라 주세요", Toast.LENGTH_LONG).show()
             return
         }
         val list = prefs.loadSettings()

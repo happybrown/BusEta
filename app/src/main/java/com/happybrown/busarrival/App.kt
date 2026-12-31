@@ -54,7 +54,7 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("enabled", true)
         set(v) { sp.edit().putBoolean("enabled", v).apply() }
 
-    /** 정류장에서 반경(radiusM) 넘게 벗어나면 그날 알림을 끈다 */
+    /** 정류장에서 반경(radiusM) 넘게 벗어나면 그 주기 알림을 쉰다 (안으로 들어오면 바로 다시 알린다) */
     var locationOff: Boolean
         get() = sp.getBoolean("locationOff", true)
         set(v) { sp.edit().putBoolean("locationOff", v).apply() }
@@ -417,8 +417,8 @@ object Notify {
             EtaLogic.stopsLabel(a.locationNo1)?.let { append(" · ").append(it) }
             if (a.stationNm1.isNotEmpty()) append(" · 지금 ").append(a.stationNm1)
             if (a.endBus1) append(" · 막차")
-            if (a.predictTime2 > 0) {
-                append(" · 다음 버스 ").append(a.predictTime2).append("분")
+            if (a.predictTime2 >= 0) {
+                append(" · 다음 버스 ").append(if (a.predictTime2 == 0) "곧 도착" else "${a.predictTime2}분")
                 SeatLogic.notificationLabel(a.remainSeat2)?.let { append("(").append(it).append(")") }
             }
         }
@@ -561,7 +561,12 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         var fast = false
 
         val allOneOffs = p.oneOffs()
-        val activeOneOffs = allOneOffs.filter { OneOffLogic.isActive(it, nowMs) }.toMutableList()
+        // 켜져 있는 설정에 걸린 1회 알림만 살린다. 설정이 지워졌거나 꺼진 1회 알림은 여기서 정리해
+        // 만료(45분)까지 1분 간격 재예약을 붙들고 있지 않게 한다.
+        val enabledIds = settings.filter { it.enabled }.map { it.id }.toSet()
+        val activeOneOffs = allOneOffs
+            .filter { OneOffLogic.isActive(it, nowMs) && it.settingId in enabledIds }
+            .toMutableList()
         var oneOffDirty = activeOneOffs.size != allOneOffs.size
         val firedOneOffIds = HashSet<String>()
 
@@ -608,10 +613,7 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             // 시간대 밖·공휴일·오늘 쉼·위치 차단 꺼짐·좌표 없음이면 여기까지 오지 않아 위치를 묻지 않는다.
             if (LocationGate.needsRadiusCheck(p.locationOff, holidayRest, restingToday, s, dow, minuteOfDay)) {
                 val loc = freshLoc.get()
-                if (loc != null) {
-                    val dist = Loc.distanceMeters(loc.first, loc.second, s.stationLat, s.stationLng)
-                    if (dist > p.radiusM) continue
-                }
+                if (LocationGate.farDistance(s, loc, p.autoDisableRadiusM) != null) continue
             }
 
             val outcome = AlertLogic.evaluate(
@@ -635,9 +637,11 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
 
         // 시간대 안에 설정이 있거나 1회 알림이 남아 있으면 가까우면 1분 뒤, 아니면 3분 뒤에 다시 본다
         if (anyActive || pendingOneOff) {
+            // REPLACE 를 쓰면 지금 실행 중인 이 작업 자체가 취소·인터럽트되어 뒤따르는 위젯 갱신이
+            // 끊길 수 있다. APPEND_OR_REPLACE 로 이번 작업이 끝난 뒤 이어 돌게 한다.
             WorkManager.getInstance(applicationContext).enqueueUniqueWork(
                 "fast",
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 OneTimeWorkRequestBuilder<AlertWorker>()
                     .setInitialDelay(if (fast || pendingOneOff) 1L else 3L, TimeUnit.MINUTES)
                     .build()

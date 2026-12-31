@@ -139,11 +139,16 @@ object WidgetText {
         else -> ""
     }
 
-    /** 상세 위젯 하단 다음 차 한 줄: "다음 차 18분 · 15석" / "다음 차 18분" / "다음 차 정보 대기 중" */
+    /**
+     * 상세 위젯 하단 다음 차 한 줄:
+     * "다음 차 18분 · 15석" / "다음 차 18분" / "다음 차 곧 도착 · 4석" / "다음 차 정보 대기 중"
+     * predictTime2 가 0 이면 다음 차가 지금 도착한다는 뜻이라 -1(정보 없음)과 구분한다.
+     */
     fun nextBusLabel(nextMin2: Int, nextSeat2: Int): String {
-        if (nextMin2 <= 0) return NEXT_WAITING
+        if (nextMin2 < 0) return NEXT_WAITING
+        val head = if (nextMin2 == 0) "다음 차 곧 도착" else "다음 차 ${nextMin2}분"
         val seat = SeatLogic.shortLabel(nextSeat2)
-        return if (seat != null) "다음 차 ${nextMin2}분 · $seat" else "다음 차 ${nextMin2}분"
+        return if (seat != null) "$head · $seat" else head
     }
 
     /** 상세 위젯 하단 오른쪽 위치 힌트: "3정류장 전" / "지금 과천시청" / "" */

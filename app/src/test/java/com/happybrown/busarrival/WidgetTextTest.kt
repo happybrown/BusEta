@@ -162,7 +162,8 @@ class WidgetTextTest {
         assertEquals("다음 차 18분 · 만석", WidgetText.nextBusLabel(18, 0))
         assertEquals("다음 차 18분", WidgetText.nextBusLabel(18, -1))
         assertEquals("다음 차 정보 대기 중", WidgetText.nextBusLabel(-1, -1))
-        assertEquals("다음 차 정보 대기 중", WidgetText.nextBusLabel(0, 4))
+        assertEquals("다음 차 곧 도착 · 4석", WidgetText.nextBusLabel(0, 4))
+        assertEquals("다음 차 곧 도착", WidgetText.nextBusLabel(0, -1))
     }
 
     @Test

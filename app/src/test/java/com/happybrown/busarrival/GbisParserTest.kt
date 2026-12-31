@@ -24,7 +24,7 @@ class GbisParserTest {
           {"stationNm":"단국대정문","ptts":"106","length":"140","stationId":"228001978","routeId":"228000393","staOrder":"2"},
           {"stationNm":"한국거래소","ptts":"90","length":"200","stationId":"228001000","routeId":"228000393","staOrder":"3"}
         ],"separation":[{"routeId":"228000393","sepYN":"N"}],
-        "gg":{"route":{"region":"과천,서울,성남,용인,의왕","routeId":"228000393","turnSeq":"2","stStaNm":"단국대.치과병원","routeNm":"7007-1","routeTypeCross":"3","lastStaNm":"단국대.치과병원"}}},
+        "gg":{"routeTypeCd":"11","route":{"region":"과천,서울,성남,용인,의왕","routeId":"228000393","turnSeq":"2","stStaNm":"단국대.치과병원","routeNm":"7007-1","routeTypeCross":"3","lastStaNm":"단국대.치과병원"}}},
         "success":true}
     """.trimIndent()
 
@@ -64,7 +64,8 @@ class GbisParserTest {
         assertEquals(3, d.stops.size)
         assertEquals("228001736", d.stops[0].stationId)
         assertEquals(3, d.stops[2].staOrder)
-        assertEquals("3", d.routeTypeCd)
+        // routeTypeCross("3") 가 아니라 result.gg.routeTypeCd("11") 를 노선 유형으로 읽는다
+        assertEquals("11", d.routeTypeCd)
     }
 
     @Test
