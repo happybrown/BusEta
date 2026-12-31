@@ -263,11 +263,14 @@ class LiveRouteParserTest {
     // ── 버스가 다가가는 정류장 찾기 ──
 
     @Test
-    fun anchorStopIndexUsesStationIdsThenNearest() {
+    fun anchorStopIndexUsesFromStationIdThenToThenNearest() {
         val stops = parsed().upStops
-        // toStationId 우선
-        assertEquals(1, LiveRouteLogic.anchorStopIndex(stops, LiveBus("x", "U", "228001736", "228001978", 37.35, 127.10, 23)))
-        // toStationId 를 못 찾으면 fromStationId
+        // 실측: 버스는 fromStationId 정류장에 붙어 있고(8~24m) toStationId 는 다음 정류장(150m~3.6km).
+        // 둘 다 목록에 있으면 fromStationId 인덱스(여기서는 0)를 돌려준다 — toStationId(1)가 아니다
+        assertEquals(0, LiveRouteLogic.anchorStopIndex(stops, LiveBus("x", "U", "228001736", "228001978", 37.35, 127.10, 23)))
+        // fromStationId 를 못 찾으면 toStationId 인덱스로 떨어진다
+        assertEquals(1, LiveRouteLogic.anchorStopIndex(stops, LiveBus("x", "U", "모르는곳", "228001978", 0.0, 0.0, 23)))
+        // toStationId 도 못 찾으면 fromStationId
         assertEquals(0, LiveRouteLogic.anchorStopIndex(stops, LiveBus("x", "U", "228001736", "모르는곳", 0.0, 0.0, 23)))
         // 둘 다 없으면 좌표상 가장 가까운 정류장 (단국대정문 37.3233, 127.1259 근처)
         assertEquals(1, LiveRouteLogic.anchorStopIndex(stops, LiveBus("x", "U", "", "", 37.3230, 127.1260, 3)))
@@ -282,10 +285,11 @@ class LiveRouteParserTest {
         val stops = LiveRouteLogic.stopsFor(d, LiveRouteLogic.Direction.UP)
         val buses = LiveRouteLogic.busesFor(d, LiveRouteLogic.Direction.UP)
         val grouped = LiveRouteLogic.busesByStopIndex(stops, buses)
-        // 228000949 → 단국대정문(1) 로 향함, 228000950 → 좌표없는정류장(2) 으로 향함
-        assertEquals(listOf("228000949"), grouped[1]?.map { it.vehId })
-        assertEquals(listOf("228000950"), grouped[2]?.map { it.vehId })
-        assertNull(grouped[0])
+        // 228000949 → fromStationId 단국대.치과병원(0) 에 있음, 228000950 → fromStationId 단국대정문(1) 에 있음
+        // (toStationId 기준으로 한 정류장 앞서 잡히던 버그 수정 후)
+        assertEquals(listOf("228000949"), grouped[0]?.map { it.vehId })
+        assertEquals(listOf("228000950"), grouped[1]?.map { it.vehId })
+        assertNull(grouped[2])
         assertNull(grouped[-1])
 
         // 정류장 ID 를 전혀 못 맞추면 -1 에 모인다

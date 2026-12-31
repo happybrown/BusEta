@@ -98,16 +98,20 @@ object EtaLogic {
 
     /**
      * GBIS는 노선을 목록에 넣으면서 도착 예정값을 빈 값으로 내려주고 flag 로 상태를 알려 준다.
+     *
+     * 도착 예정값(predictTime1 >= 0)이 있으면 flag 와 관계없이 항상 RUN(접근 중)이다.
+     * 실측(searchBusStationJson, 2026-12-31): flag="PASS" 여도 predictTime1=6·locationNo1=6 처럼
+     * 접근 중인 버스의 예측값이 함께 내려온다. flag 는 예측값이 없을(predictTime1 < 0) 때만 본다.
      * PASS → 방금 지나감, STOP → 출발 대기, WAIT → 준비 중, RUN/기타 + 예측 없음 → 잠시 후 갱신.
      */
     fun statusFor(flag: String, runBusFlag: String = "", predictTime1: Int = -1): BusStatus {
+        if (predictTime1 >= 0) return STATUS_RUN
         val f = flag.trim().uppercase(Locale.ROOT)
         when (f) {
             "PASS" -> return STATUS_PASS
             "STOP" -> return STATUS_STOP
             "WAIT" -> return STATUS_WAIT
         }
-        if (predictTime1 >= 0) return STATUS_RUN
         val r = runBusFlag.trim().uppercase(Locale.ROOT)
         if (f.isEmpty() && (r == "0" || r == "N" || r == "FALSE")) return STATUS_WAIT
         return STATUS_PENDING
@@ -280,17 +284,20 @@ object LiveRouteLogic {
     }
 
     /**
-     * 버스가 다가가는 정류장의 목록 인덱스.
-     * 1) toStationId 와 같은 정류장 → 2) fromStationId 와 같은 정류장 → 3) 좌표상 가장 가까운 정류장 → 없으면 -1
+     * 버스가 지금 있는(막 출발한) 정류장의 목록 인덱스.
+     * 1) fromStationId 와 같은 정류장 → 2) toStationId 와 같은 정류장 → 3) 좌표상 가장 가까운 정류장 → 없으면 -1
+     *
+     * 실측(searchRouteJson, 2026-12-31): GBIS 버스는 fromStationId 정류장에 바짝 붙어 있고(8~24m)
+     * toStationId 는 다음 정류장(150m~3.6km)이다. toStationId 를 먼저 쓰면 버스가 한 정류장 앞서 표시된다.
      */
     fun anchorStopIndex(stops: List<RouteStopPoint>, bus: LiveBus): Int {
         if (stops.isEmpty()) return -1
-        if (bus.toStationId.isNotEmpty()) {
-            val i = stops.indexOfFirst { it.stationId == bus.toStationId }
-            if (i >= 0) return i
-        }
         if (bus.fromStationId.isNotEmpty()) {
             val i = stops.indexOfFirst { it.stationId == bus.fromStationId }
+            if (i >= 0) return i
+        }
+        if (bus.toStationId.isNotEmpty()) {
+            val i = stops.indexOfFirst { it.stationId == bus.toStationId }
             if (i >= 0) return i
         }
         if (bus.lat != 0.0 || bus.lng != 0.0) {
