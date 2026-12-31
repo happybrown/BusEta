@@ -32,6 +32,14 @@ class SettingsPanel(
     private var statusMessage: String = ""
     private var previewIndex: Int = 0
 
+    // ── 인앱 업데이트 상태 ──
+    private enum class UpdateUiState { IDLE, CHECKING, LATEST, NEWER, FAILED }
+    private var updateState = UpdateUiState.IDLE
+    private var pendingRelease: UpdateCheck.Release? = null
+    /** 다운로드 진행률(0~100). 진행 중이 아니면 -1 */
+    private var updatePercent = -1
+    private var updateStatusView: TextView? = null
+
     fun build(): View {
         val pal = host.pal
         val root = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
@@ -69,6 +77,7 @@ class SettingsPanel(
 
     private fun rebuild() {
         val pal = host.pal
+        updateStatusView = null
         content.removeAllViews()
 
         // ── 테마 ──
@@ -251,29 +260,126 @@ class SettingsPanel(
         // ── 정보 ──
         val aboutCard = host.card(radiusDp = 24f)
         aboutCard.addView(host.tv("버스에타 정보", 16f, pal.text, true))
-        val version = try {
-            @Suppress("DEPRECATION")
-            host.packageManager.getPackageInfo(host.packageName, 0).versionName ?: "—"
-        } catch (e: Exception) {
-            "—"
-        }
+        val version = UpdateCheck.installedVersion(host)
         aboutCard.addView(host.tv("버전  v$version", 13.5f, pal.text).apply { setPadding(0, host.dp(8), 0, 0) })
         aboutCard.addView(host.tv("도착 정보: 경기버스정보 실시간 공개 API · 로그인·키 없음", 12.5f, pal.dim).apply {
             setPadding(0, host.dp(4), 0, 0)
         })
-        aboutCard.addView(host.pill("GitHub 저장소 열기", pal.surface2, pal.text, size = 13f, hPad = 12, vPad = 9) {
+
+        // ── 업데이트 ──
+        aboutCard.addView(host.hDivider())
+        aboutCard.addView(host.tv("업데이트", 14.5f, pal.text, true))
+        val (statusText, statusColor) = updateStatus(version)
+        updateStatusView = host.tv(statusText, 12.5f, statusColor, true).apply {
+            setPadding(0, host.dp(4), 0, host.dp(10))
+        }
+        aboutCard.addView(updateStatusView)
+        val updateRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+        updateRow.addView(host.pill(updateButtonLabel(), pal.primarySoft, pal.primarySoftText, size = 13.5f, hPad = 10, vPad = 11) {
+            onUpdateButtonClick()
+        }, host.lpWeight(1f))
+        updateRow.addView(host.pill("GitHub 저장소 열기", pal.surface2, pal.text, size = 13.5f, hPad = 10, vPad = 11) {
             try {
                 host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/happybrown/BusEta")))
             } catch (e: Exception) {
                 Toast.makeText(host, "브라우저를 열지 못했어요", Toast.LENGTH_SHORT).show()
             }
-        }, host.lpWrap(top = 12))
+        }, host.lpWeight(1f, start = 8))
+        aboutCard.addView(updateRow)
         content.addView(aboutCard, host.lpMatch(top = 14))
 
         content.addView(host.tv("버스에타 · BusEta", 11f, pal.dim).apply {
             gravity = Gravity.CENTER
             setPadding(0, host.dp(18), 0, 0)
         })
+    }
+
+    // ───────── 인앱 업데이트 ─────────
+
+    /** 상태 줄 문구와 색: 진행률 % · 확인 중 · 최신 · 새 버전 · 오류 · 저장된 마지막 확인 결과 */
+    private fun updateStatus(version: String): Pair<String, Int> {
+        val pal = host.pal
+        if (updatePercent in 0..100) return "업데이트 다운로드 중 · $updatePercent%" to pal.primarySoftText
+        when (updateState) {
+            UpdateUiState.CHECKING -> return "새 버전을 확인하고 있어요…" to pal.dim
+            UpdateUiState.LATEST -> return "최신 버전입니다" to pal.tealSoftText
+            UpdateUiState.NEWER -> return "v${pendingRelease?.version.orEmpty()} 업데이트 가능" to pal.primarySoftText
+            UpdateUiState.FAILED -> return "확인하지 못했어요 · 다시 시도해 주세요" to pal.coralSoftText
+            UpdateUiState.IDLE -> Unit
+        }
+        val st = UpdateCheck.state(UpdateCheck.prefs(host))
+        val latest = st.latest
+        return when {
+            st.answeredAt > 0L && latest != null && UpdateCheck.compare(latest, version) > 0 ->
+                "v$latest 업데이트 가능" to pal.primarySoftText
+            st.answeredAt > 0L -> "최신 버전입니다" to pal.tealSoftText
+            else -> "업데이트를 확인해 보세요" to pal.dim
+        }
+    }
+
+    private fun updateButtonLabel(): String = when (updateState) {
+        UpdateUiState.CHECKING -> "확인 중…"
+        UpdateUiState.NEWER -> if (pendingRelease != null) "업데이트 설치" else "업데이트 확인"
+        UpdateUiState.FAILED -> "다시 시도"
+        else -> "업데이트 확인"
+    }
+
+    private fun onUpdateButtonClick() {
+        if (updateState == UpdateUiState.CHECKING) return
+        val known = pendingRelease
+        if (updateState == UpdateUiState.NEWER && known != null) {
+            if (updatePercent in 0..100) return
+            host.showUpdateDialog(known)
+            return
+        }
+        checkForUpdate()
+    }
+
+    /** GitHub 에 지금 물어본다. 새 버전이면 결과를 보여 주고 업데이트 다이얼로그를 바로 연다. */
+    private fun checkForUpdate() {
+        updateState = UpdateUiState.CHECKING
+        pendingRelease = null
+        updatePercent = -1
+        rebuild()
+        UpdateCheck.checkNow(UpdateCheck.prefs(host), UpdateCheck.installedVersion(host)) { result ->
+            if (!::content.isInitialized) return@checkNow
+            when (result) {
+                is UpdateCheck.Result.Newer -> {
+                    updateState = UpdateUiState.NEWER
+                    pendingRelease = result.release
+                    rebuild()
+                    host.showUpdateDialog(result.release)
+                }
+                UpdateCheck.Result.Latest -> {
+                    updateState = UpdateUiState.LATEST
+                    rebuild()
+                }
+                UpdateCheck.Result.Failed -> {
+                    updateState = UpdateUiState.FAILED
+                    rebuild()
+                }
+            }
+        }
+    }
+
+    /** 업데이트 다이얼로그의 다운로드 진행률(0~100), 끝나면 -1 */
+    fun onUpdateProgress(percent: Int) {
+        updatePercent = percent
+        val v = updateStatusView ?: return
+        if (percent < 0) {
+            val (text, color) = updateStatus(UpdateCheck.installedVersion(host))
+            v.text = text
+            v.setTextColor(color)
+            return
+        }
+        v.text = "업데이트 다운로드 중 · $percent%"
+        v.setTextColor(host.pal.primarySoftText)
+    }
+
+    /** 업데이트 다이얼로그가 닫혔을 때: 진행률 표시를 지우고 상태를 다시 계산한다 */
+    fun onUpdateDialogClosed() {
+        updatePercent = -1
+        if (::content.isInitialized) rebuild()
     }
 
     private fun permStatusRow(

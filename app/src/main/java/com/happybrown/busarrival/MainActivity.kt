@@ -55,6 +55,11 @@ class MainActivity : StyledActivity() {
     private lateinit var stopsPanel: StopsPanel
     private lateinit var settingsPanel: SettingsPanel
 
+    // ── 인앱 업데이트 ──
+    /** 이번 화면 세션에서 조용한 업데이트 확인을 이미 했는지 (쿨다운은 UpdateCheck 가 따로 지킨다) */
+    private var updateCheckedThisSession = false
+    private var activeUpdateDialog: UpdateDialog? = null
+
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         settingsPanel.onExportResult(uri)
     }
@@ -141,6 +146,8 @@ class MainActivity : StyledActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        // 캐시에 남은 지난 업데이트 파일 정리 (지금 버전 이하이면 삭제, 더 새 버전이면 유지)
+        UpdateDownload.clean(this, UpdateCheck.installedVersion(this))
         heroOverrideId = intent?.getStringExtra("settingId")?.takeIf { it.isNotEmpty() }
         AlertWorker.ensurePeriodic(this)
         Notify.ensureChannels(this)
@@ -597,6 +604,9 @@ class MainActivity : StyledActivity() {
         nextRefreshAt = System.currentTimeMillis() + prefs.refreshSec * 1000L
         stopTicker()
         if (currentTab == TAB_MONITOR) ui.post(ticker)
+        // 설치 허용 설정에서 돌아오면 업데이트 설치를 이어 간다
+        activeUpdateDialog?.onResume()
+        maybeCheckUpdateSilently()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -623,6 +633,8 @@ class MainActivity : StyledActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        activeUpdateDialog?.dismiss()
+        activeUpdateDialog = null
         ui.removeCallbacks(ticker)
         io.shutdownNow()
     }
@@ -811,6 +823,41 @@ class MainActivity : StyledActivity() {
     /** 정류장 탭에서 설정을 바꿨을 때: 도착판을 다시 맞춘다 (같은 정류장이면 새로 받지 않는다) */
     fun onSettingsChanged() {
         reload(refetch = false)
+    }
+
+    // ───────────────────────── 인앱 업데이트 ─────────────────────────
+
+    /**
+     * 앱을 열 때 한 번, 쿨다운(6시간)이 지났을 때만 조용히 새 버전을 확인한다.
+     * 새 버전이 있고 아직 안내하지 않은 버전이면 업데이트 다이얼로그를 띄운다.
+     */
+    private fun maybeCheckUpdateSilently() {
+        if (updateCheckedThisSession || isFinishing) return
+        updateCheckedThisSession = true
+        UpdateCheck.checkIfDue(UpdateCheck.prefs(this), UpdateCheck.installedVersion(this)) { release ->
+            if (isFinishing || isDestroyed) return@checkIfDue
+            showUpdateDialog(release)
+        }
+    }
+
+    /** 업데이트 다이얼로그를 연다 (설정 탭의 '업데이트 확인'과 조용한 확인이 함께 쓴다). */
+    fun showUpdateDialog(release: UpdateCheck.Release) {
+        if (isFinishing || isDestroyed) return
+        if (activeUpdateDialog != null) return
+        // 한 버전은 한 번만 조용히 안내한다 (수동 확인은 언제든 다시 열 수 있다)
+        UpdateCheck.told(UpdateCheck.prefs(this), release)
+        val dlg = UpdateDialog(
+            this, release,
+            onProgress = { percent -> settingsPanel.onUpdateProgress(percent) },
+            onClose = {
+                activeUpdateDialog = null
+                if (!isFinishing && !isDestroyed && ::settingsPanel.isInitialized) {
+                    settingsPanel.onUpdateDialogClosed()
+                }
+            }
+        )
+        activeUpdateDialog = dlg
+        dlg.show()
     }
 
     /** 설정 탭에서 새로고침 간격·반경·알림 여부를 바꿨을 때 */
