@@ -75,7 +75,7 @@ data class GlobalSettings(
     val vibrateOn: Boolean = true,   // 알림 진동
     val skipHolidays: Boolean = true, // 공휴일엔 알림 쉬기
     val strongVibe: Boolean = false, // 강한 진동 (길게 세 번)
-    val ttsOn: Boolean = false       // 음성 안내 (루루 녹음 클립 재생)
+    val ttsOn: Boolean = false       // 음성 안내 (녹음 클립 재생)
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("themeMode", themeMode)

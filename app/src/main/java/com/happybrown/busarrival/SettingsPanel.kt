@@ -1,8 +1,10 @@
 package com.happybrown.busarrival
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.view.Gravity
@@ -150,8 +152,8 @@ class SettingsPanel(
             })
         }
         alertCard.addView(host.switchRow(
-            "음성 안내 (루루 녹음)",
-            "도착 알림과 함께 루루가 직접 녹음한 안내 음성을 재생해요",
+            "음성 안내",
+            "도착 알림과 함께 안내 음성을 재생해요",
             prefs.ttsOn
         ) {
             prefs.ttsOn = it
@@ -316,12 +318,25 @@ class SettingsPanel(
 
     // ───────── 음성 안내·테스트 알림 ─────────
 
-    /** 미리 듣기는 누를 때마다 준비된 7가지 안내 중 다음 클립을 들려준다 (첫 번째는 5분 전 안내) */
+    /**
+     * 미리 듣기는 누를 때마다 준비된 7가지 안내 중 다음 클립을 들려준다 (첫 번째는 5분 전 안내).
+     * 미디어 볼륨으로 재생하므로 진동·무음 모드에서도 들리고, 볼륨이 0이면 높이라고 안내한다.
+     * 재생에 실패하면 조용히 넘어가지 않고 토스트로 알려 준다.
+     */
     private fun previewVoiceClip() {
         val clip = PREVIEW_CLIPS[previewIndex % PREVIEW_CLIPS.size]
         previewIndex = (previewIndex + 1) % PREVIEW_CLIPS.size
-        VoiceAnnouncer.play(host, clip)
-        Toast.makeText(host, "🔊 ${CLIP_LABELS.getValue(clip)}", Toast.LENGTH_SHORT).show()
+        val label = CLIP_LABELS.getValue(clip)
+        val am = host.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mediaVolume = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1
+        if (VoicePlaybackPolicy.previewNeedsVolumeHint(isPreview = true, mediaVolume = mediaVolume)) {
+            Toast.makeText(host, "🔊 $label · 미디어 볼륨을 높여 주세요", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(host, "🔊 $label", Toast.LENGTH_SHORT).show()
+        }
+        VoiceAnnouncer.play(host, clip, isPreview = true) { msg ->
+            Toast.makeText(host, "⚠ $msg", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** 지금 설정한 소리·진동·음성 안내로 실제 도착 알림을 바로 한 번 울려 본다 (같은 ID 지우고 다시 올리기 포함) */

@@ -96,7 +96,7 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("strongVibe", false)
         set(v) { sp.edit().putBoolean("strongVibe", v).apply() }
 
-    /** 음성 안내: 도착 알림과 함께 미리 녹음한 음성 클립(루루 녹음)을 재생 (기본 false — 기존 사용자가 놀라지 않게) */
+    /** 음성 안내: 도착 알림과 함께 미리 녹음한 음성 클립을 재생 (기본 false — 기존 사용자가 놀라지 않게) */
     var ttsOn: Boolean
         get() = sp.getBoolean("ttsOn", false)
         set(v) { sp.edit().putBoolean("ttsOn", v).apply() }
@@ -482,7 +482,7 @@ object Notify {
             // 알림 권한이 없으면 조용히 넘어간다
         }
 
-        // 음성 안내(루루 녹음 클립)는 실제 기준 알림·1회 알림에서만 재생한다 (새로고침 버튼은 조용히)
+        // 음성 안내 클립은 실제 기준 알림·1회 알림에서만 재생한다 (새로고침 버튼은 조용히)
         if (p.ttsOn && !isRefresh) {
             VoiceAnnouncer.play(
                 ctx,
@@ -530,8 +530,8 @@ class AlertActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_TODAY_OFF = "com.happybrown.busarrival.action.TODAY_OFF"
-        const val ACTION_REFRESH = "com.happybrown.busarrival.action.REFRESH_NOW"
+        const val ACTION_TODAY_OFF = "com.brown.buseta.action.TODAY_OFF"
+        const val ACTION_REFRESH = "com.brown.buseta.action.REFRESH_NOW"
         const val EXTRA_SETTING_ID = "settingId"
     }
 }
