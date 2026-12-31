@@ -133,10 +133,9 @@ class Prefs(context: Context) {
         set(v) { sp.edit().putLong("lastWorkerAt", v).apply() }
 
     /**
-     * v0.9.0: Google Play 서비스 지오펜스 등록이 살아 있는지.
-     * true 이면 AlertWorker 는 백그라운드에서 위치(LocationManager)를 전혀 묻지 않고
-     * GeofenceReceiver 가 기록한 오늘 이탈 상태(exitedIds)만 본다.
-     * Play 서비스를 못 쓰거나 권한이 없어 등록에 실패하면 false 로 두어 기존 위치 폴링으로 폴백한다.
+     * v0.9.0 ~ v0.10.0: 지금 열린 시간대의 Google Play 서비스 지오펜스 등록이 살아 있는지.
+     * v0.10.0 부터 AlertWorker 는 이 값과 관계없이 백그라운드 위치(LocationManager)를 조회하지 않는다(0회).
+     * 지오펜스 등록 대상이 없거나(시간대 밖·오늘 쉼·이탈·권한 없음·전역 알림 OFF) 등록에 실패하면 false.
      */
     var geofenceActive: Boolean
         get() = sp.getBoolean("geofenceActive", false)
@@ -471,6 +470,12 @@ object Notify {
         }
         val idBase = s.id.hashCode()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val cal = Calendar.getInstance()
+        val nowMinute = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val vehId = a.vehId1
+        val plateNo = a.plateNo1
+        // 차량 식별자(vehId → plateNo → 예정 도착 시각) — '다음 버스' 버튼이 지금 1순위 차량만 건너뛰는 데 쓴다
+        val etaClock = AlertActionLogic.etaClockMinute(nowMinute, a.predictTime1)
 
         val contentIntent = PendingIntent.getActivity(
             ctx, idBase + 3,
@@ -480,22 +485,20 @@ object Notify {
             },
             flags
         )
-        val todayOffIntent = PendingIntent.getBroadcast(
-            ctx, idBase + 1,
+        fun actionIntent(action: String, requestOffset: Int): PendingIntent = PendingIntent.getBroadcast(
+            ctx, idBase + requestOffset,
             Intent(ctx, AlertActionReceiver::class.java).apply {
-                action = AlertActionReceiver.ACTION_TODAY_OFF
+                this.action = action
                 putExtra(AlertActionReceiver.EXTRA_SETTING_ID, s.id)
+                putExtra(AlertActionReceiver.EXTRA_VEH_ID, vehId)
+                putExtra(AlertActionReceiver.EXTRA_PLATE_NO, plateNo)
+                putExtra(AlertActionReceiver.EXTRA_ETA_CLOCK, etaClock)
             },
             flags
         )
-        val refreshIntent = PendingIntent.getBroadcast(
-            ctx, idBase + 2,
-            Intent(ctx, AlertActionReceiver::class.java).apply {
-                action = AlertActionReceiver.ACTION_REFRESH
-                putExtra(AlertActionReceiver.EXTRA_SETTING_ID, s.id)
-            },
-            flags
-        )
+        val boardedIntent = actionIntent(AlertActionReceiver.ACTION_BOARDED, 4)
+        val nextBusIntent = actionIntent(AlertActionReceiver.ACTION_NEXT_BUS, 5)
+        val todayOffIntent = actionIntent(AlertActionReceiver.ACTION_TODAY_OFF, 1)
 
         val channel = AlertChannelPolicy.channelId(p.soundOn, p.vibrateOn, p.strongVibe)
         val b = NotificationCompat.Builder(ctx, channel)
@@ -511,8 +514,9 @@ object Notify {
             .setWhen(System.currentTimeMillis())
             .setOnlyAlertOnce(isRefresh)
             .setContentIntent(contentIntent)
-            .addAction(0, "오늘 알림 끄기", todayOffIntent)
-            .addAction(0, "새로고침", refreshIntent)
+            .addAction(0, "탔어요", boardedIntent)
+            .addAction(0, "다음 버스", nextBusIntent)
+            .addAction(0, "오늘 끄기", todayOffIntent)
         // 무음 채널에서만 알림 자체를 무음으로 표시한다.
         // (예전처럼 소리만 끌 때 setSilent(true) 를 쓰면 진동까지 죽어서 진동만 모드가 동작하지 않았다)
         if (channel == AlertChannelPolicy.CH_SILENT) b.setSilent(true)
@@ -539,48 +543,66 @@ object Notify {
     }
 }
 
-/** 알림 안의 동작 버튼: 오늘 알림 끄기 / 지금 새로고침 */
+/**
+ * 도착 알림 안의 3버튼 (v0.10.0, exported="false"): 탔어요 / 다음 버스 / 오늘 끄기.
+ * - 탔어요: 오늘 exitedIds 에 더하고 · 알림 취소 · GeofenceManager.sync(그 정류장 지오펜스 즉시 해제)
+ * - 다음 버스: 지금 1순위 차량만 오늘 건너뛰기 목록에 저장 · 알림 취소 · 바로 다음 차량 판단
+ * - 오늘 끄기: 오늘 쉼(done=today) 표시 · 알림 취소 · GeofenceManager.sync(즉시 해제)
+ */
 class AlertActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val action = intent.action ?: return
         val settingId = intent.getStringExtra(EXTRA_SETTING_ID) ?: return
+        val today = ScheduleLogic.dateKey(Calendar.getInstance())
+        val p = Prefs(ctx)
         when (action) {
-            ACTION_TODAY_OFF -> {
-                val p = Prefs(ctx)
-                val st = p.stateOf(settingId)
-                ScheduleLogic.markDoneToday(st, ScheduleLogic.dateKey(Calendar.getInstance()))
-                p.putState(settingId, st)
-                (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(settingId.hashCode())
-                AlertWorker.armNextWindow(ctx)
+            ACTION_BOARDED -> {
+                // 오늘 이탈(exitedIds)에 더한다 — 지오펜스 EXIT 와 같은 상태라 오늘 이 설정은 다시 알리지 않는다
+                p.applyGeofenceEvent(settingId, GeofenceLogic.Transition.EXIT, today)
+                cancelNotification(ctx, settingId)
+                try { GeofenceManager.sync(ctx.applicationContext) } catch (e: Exception) { }
             }
-            ACTION_REFRESH -> {
-                val pending = goAsync()
-                Thread {
-                    try {
-                        val p = Prefs(ctx)
-                        val s = p.loadSettings().firstOrNull { it.id == settingId }
-                        if (s != null) {
-                            val a = Gbis.arrivals(s.stationId).firstOrNull { it.routeId == s.routeId }
-                            if (a != null) {
-                                Notify.alert(ctx, p, s, a, isRefresh = true)
-                                p.setWidgetSnapshot(WidgetSnapshot.fromFetch(p.widgetSnapshot(), s, a, System.currentTimeMillis()))
-                                WidgetUpdater.updateAllWidgets(ctx)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        // 새로고침 실패는 알림을 그대로 둔다
-                    } finally {
-                        pending.finish()
-                    }
-                }.start()
+            ACTION_NEXT_BUS -> {
+                val key = AlertActionLogic.vehicleKey(
+                    intent.getStringExtra(EXTRA_VEH_ID) ?: "",
+                    intent.getStringExtra(EXTRA_PLATE_NO) ?: "",
+                    intent.getIntExtra(EXTRA_ETA_CLOCK, -1)
+                )
+                if (key.isNotEmpty()) {
+                    val st = p.stateOf(settingId)
+                    p.putState(settingId, AlertActionLogic.skipVehicle(st, today, key))
+                }
+                cancelNotification(ctx, settingId)
+                // 지금 1순위를 건너뛴 뒤 2순위(다음 차량)가 기준 안에 있으면 곧바로 다시 울리도록 바로 한 번 확인
+                AlertWorker.runNow(ctx)
+            }
+            ACTION_TODAY_OFF -> {
+                val st = p.stateOf(settingId)
+                p.putState(settingId, AlertActionLogic.todayOff(st, today))
+                cancelNotification(ctx, settingId)
+                AlertWorker.armNextWindow(ctx)
+                try { GeofenceManager.sync(ctx.applicationContext) } catch (e: Exception) { }
             }
         }
     }
 
+    private fun cancelNotification(ctx: Context, settingId: String) {
+        try {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(AlertChannelPolicy.notificationId(settingId))
+        } catch (e: Exception) {
+            // 알림 서비스가 없으면 상태 기록만 남긴다
+        }
+    }
+
     companion object {
+        const val ACTION_BOARDED = "com.brown.buseta.action.BOARDED"
+        const val ACTION_NEXT_BUS = "com.brown.buseta.action.NEXT_BUS"
         const val ACTION_TODAY_OFF = "com.brown.buseta.action.TODAY_OFF"
-        const val ACTION_REFRESH = "com.brown.buseta.action.REFRESH_NOW"
         const val EXTRA_SETTING_ID = "settingId"
+        const val EXTRA_VEH_ID = "vehId"
+        const val EXTRA_PLATE_NO = "plateNo"
+        const val EXTRA_ETA_CLOCK = "etaClockMin"
     }
 }
 
@@ -593,8 +615,10 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         // 알림이 꺼져 있어도 이 작업은 위젯을 갱신하므로 '마지막 자동 확인'은 항상 남긴다
         p.lastWorkerAt = System.currentTimeMillis()
         if (!p.enabled) {
-            // 알림은 꺼져 있어도 위젯은 최신 정보로 갱신한다 (캐시 없음 → 위젯용으로 한 번 요청)
+            // v0.10.0: 전역 알림이 꺼져 있으면 시간대 밖과 같다 — GBIS 호출·위치 조회 없이 마지막 위젯 스냅샷만 유지하고
+            // 지오펜스도 모두 내린다
             WidgetUpdater.updateFromWorker(applicationContext, p, emptyMap(), null)
+            try { GeofenceManager.sync(applicationContext) } catch (e: Exception) { }
             armNextWindow(applicationContext, fromWorker = fromWindow)
             return Result.success()
         }
@@ -605,11 +629,9 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         val dow = now.get(Calendar.DAY_OF_WEEK)
         val holidayRest = p.skipHolidays && Holidays.isHoliday(today)
         val settings = p.loadSettings()
-        // 자동 반경 판정에는 신선한(5분 이내) 위치만 쓴다. 오래된 위치 한 번으로 알림을 건너뛰지 않게 한다.
-        // 위치 조회(LocationManager)는 반경 판정이 정말 필요한 설정이 나올 때 한 번만 한다.
-        // v0.9.0: 지오펜스가 살아 있으면(geofenceActive) 이 조회 자체를 하지 않고 오늘 이탈 상태만 본다.
-        val freshLoc = LazyLoc { Loc.last(applicationContext, p, Loc.FRESH_MS) }
-        val geofenceActive = p.geofenceActive
+        // v0.10.0: 백그라운드 위치 조회(LocationManager.getLastKnownLocation)를 완전히 없앴다.
+        // 어떤 권한 상태에서도 AlertWorker 는 위치를 묻지 않고 오늘 이탈 상태(exitedIds)만 본다.
+        // 위치는 앱을 직접 열었을 때의 포그라운드 captureLocation() 으로만 갱신된다.
         val exitedToday = GeofenceLogic.exitedToday(p.exitedState(), today)
         val cache = HashMap<String, List<Arrival>?>()
 
@@ -643,7 +665,12 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
                 fast = true
                 continue
             }
-            val arrival = list.firstOrNull { it.routeId == s.routeId }
+            val rawArrival = list.firstOrNull { it.routeId == s.routeId }
+            // '다음 버스'로 오늘 건너뛴 차량이 1순위면 2순위(다음 차량)로 바꿔 판단하고,
+            // 다른 차량이 1순위로 오면 그대로 다시 알린다.
+            val arrival = rawArrival?.let {
+                AlertActionLogic.effectiveArrival(p.stateOf(s.id), today, it, minuteOfDay)
+            }
 
             // ── 지금 1회 알림 ──
             if (myOneOffs.isNotEmpty()) {
@@ -664,25 +691,17 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
             if (!inWin || arrival == null) continue
             if (restingToday) continue
 
-            // 정류장에서 반경 밖으로 벗어났으면 이번 주기만 건너뛴다.
-            // (예전처럼 그날 하루 알림을 영구 종료하지 않는다 — 오래된 위치 한 번으로 하루 알림이 죽을 수 있었다)
-            // 시간대 밖·공휴일·오늘 쉼·위치 차단 꺼짐·좌표 없음이면 여기까지 오지 않아 위치를 묻지 않는다.
+            // 오늘 이탈(exitedIds: 지오펜스 EXIT 또는 알림 [탔어요])이면 이 설정은 오늘 알리지 않는다.
+            // 위치 조회는 하지 않는다 — 권한이 "앱 사용 중"이거나 Play 서비스가 없어도 0회다.
             if (LocationGate.needsRadiusCheck(p.locationOff, holidayRest, restingToday, s, dow, minuteOfDay)) {
-                // 지오펜스가 살아 있으면 위치를 묻지 않고 지오펜스 이벤트가 남긴 오늘 이탈 상태만 본다.
-                // 지오펜스를 못 쓰는 환경에서만 기존처럼 신선한 마지막 위치로 거리를 잰다.
-                val blocked = GeofenceLogic.isBlockedByRadius(
-                    geofenceActive = geofenceActive,
-                    exitedToday = exitedToday,
-                    settingId = s.id,
-                    poll = { LocationGate.farDistance(s, freshLoc.get(), p.autoDisableRadiusM) != null }
-                )
-                if (blocked) continue
+                if (GeofenceLogic.isBlockedByRadius(exitedToday, s.id)) continue
             }
 
             val outcome = AlertLogic.evaluate(
                 p.stateOf(s.id), today, s.enabled, arrival.vehId1, s.alertMins, arrival.predictTime1
             )
-            p.putState(s.id, outcome.state)
+            // 날짜가 바뀐 '다음 버스' 건너뛰기 기록은 여기서 정리한다
+            p.putState(s.id, AlertActionLogic.clearExpiredSkip(outcome.state, today))
             if (outcome.fireThreshold != null) {
                 Notify.alert(applicationContext, p, s, arrival, outcome.fireThreshold)
             }
@@ -713,7 +732,11 @@ class AlertWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
 
         // 홈 화면 위젯이 있으면 최신 도착 정보로 갱신한다.
         // 이번 주기에 이미 받은 정류장 목록(cache)을 재사용해 같은 정류장을 두 번 요청하지 않는다.
-        WidgetUpdater.updateFromWorker(applicationContext, p, cache, freshLoc.loadedValue)
+        // v0.10.0: 백그라운드 위치 조회가 없으므로 위젯에도 위치는 넘기지 않는다(저장 위치만 사용).
+        WidgetUpdater.updateFromWorker(applicationContext, p, cache, null)
+        // 시간대 시작 예약(window-start)으로 깨어났을 때 포함해 매 주기 지금 열린 시간대 기준으로
+        // 지오펜스를 다시 맞춘다: 열린 시간대 정류장만 등록하고, 시간대가 끝났으면 모두 내린다.
+        try { GeofenceManager.sync(applicationContext) } catch (e: Exception) { }
         armNextWindow(applicationContext, fromWorker = fromWindow)
         return Result.success()
     }

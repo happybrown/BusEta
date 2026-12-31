@@ -224,9 +224,16 @@ object WidgetUpdater {
         val app = ctx.applicationContext
         val p = Prefs(app)
         val settings = p.loadSettings()
+        val now = System.currentTimeMillis()
+        // v0.10.0: 자동/주기 갱신(manual == false)은 지금 열린 시간대 안의 설정이나 대기 중인 1회 알림이
+        // 없으면 GBIS 도착 API 호출 0회 — 마지막 저장 스냅샷만 그대로 그린다.
+        // manual == true(사용자 ↻ 탭)와 앱 포그라운드 조회는 시간대와 무관하게 즉시 조회한다.
+        if (shouldSkipAuto(p, settings, now, manual)) {
+            updateAllWidgets(app)
+            return
+        }
         // 위젯 갱신은 백그라운드에서 돌므로 LocationManager 를 부르지 않고 저장해 둔 위치만 쓴다
         val s = pickNow(p, settings, Loc.cached(p))
-        val now = System.currentTimeMillis()
         val prev = p.widgetSnapshot()
         if (s == null) {
             p.setWidgetSnapshot(null)
@@ -250,6 +257,18 @@ object WidgetUpdater {
         return StopSelector.pick(settings, loc, ctx, resting, p.lastHeroSettingId)
     }
 
+    /**
+     * v0.10.0 위젯 시간대 게이트: 지금 열린 모니터링 시간대 안의 설정(또는 대기 중인 1회 알림)이 없으면
+     * manual == false 자동 갱신은 건너뛴다. manual == true 는 항상 조회한다.
+     */
+    private fun shouldSkipAuto(p: Prefs, settings: List<BusSetting>, nowMs: Long, manual: Boolean): Boolean {
+        val tctx = StopSelector.nowContext(Calendar.getInstance(), p.skipHolidays)
+        val resting = StopSelector.restingIds(settings, tctx.today) { p.stateOf(it) }
+        val open = WidgetGate.hasOpenWindow(p.enabled, settings, tctx, resting)
+        val oneOff = WidgetGate.hasPendingOneOff(p.enabled, p.oneOffs(), settings, nowMs)
+        return WidgetGate.shouldSkipAutoRefresh(manual, open, oneOff)
+    }
+
     private fun fetchSnapshot(ctx: Context, s: BusSetting, prev: WidgetSnapshot?, now: Long): WidgetSnapshot =
         try {
             val a = Gbis.arrivals(s.stationId).firstOrNull { it.routeId == s.routeId }
@@ -267,9 +286,15 @@ object WidgetUpdater {
         val app = ctx.applicationContext
         if (!hasWidgets(app)) return
         val settings = p.loadSettings()
+        val now = System.currentTimeMillis()
+        // v0.10.0: 시간대 밖(또는 1회 알림 없음)이면 워커가 받아 둔 도착 정보도 없으므로
+        // 새 GBIS 요청·스냅샷 변경 없이 마지막 저장 스냅샷만 그린다.
+        if (shouldSkipAuto(p, settings, now, manual = false)) {
+            updateAllWidgets(app)
+            return
+        }
         // AlertWorker 가 이미 조회한 위치가 있으면 그대로 쓰고, 없으면 저장해 둔 위치만 쓴다
         val s = pickNow(p, settings, loc ?: Loc.cached(p))
-        val now = System.currentTimeMillis()
         val prev = p.widgetSnapshot()
         if (s == null) {
             p.setWidgetSnapshot(null)

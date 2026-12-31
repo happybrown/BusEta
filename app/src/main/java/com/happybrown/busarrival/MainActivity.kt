@@ -589,6 +589,8 @@ class MainActivity : StyledActivity() {
         updateBanner()
         stopsPanel.refresh(force = true)
         AlertWorker.armNextWindow(applicationContext)
+        // 오늘 쉼(restingIds)이 바뀌면 그 정류장의 지오펜스를 즉시 빼거나 다시 올린다
+        GeofenceManager.sync(applicationContext)
     }
 
     // ───────────────────────── 생명주기 ─────────────────────────
@@ -1170,11 +1172,17 @@ class MainActivity : StyledActivity() {
         // 전역 '알림 받기'를 끈 상태에서는 앱을 열고 있어도 1회 알림을 울리지 않는다 (AlertWorker 와 같은 기준)
         if (!prefs.enabled) return
         val nowMs = System.currentTimeMillis()
+        val cal = Calendar.getInstance()
+        val nowMinute = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        // 알림의 '다음 버스'로 건너뛴 차량이 1순위면 다음 차량으로 판단한다 (AlertWorker 와 같은 기준)
+        val eff = AlertActionLogic.effectiveArrival(
+            prefs.stateOf(s.id), ScheduleLogic.dateKey(cal), a, nowMinute
+        ) ?: return
         val hit = prefs.oneOffs()
             .filter { it.settingId == s.id && OneOffLogic.isActive(it, nowMs) }
-            .filter { OneOffLogic.shouldFire(it, a.predictTime1, nowMs) }
+            .filter { OneOffLogic.shouldFire(it, eff.predictTime1, nowMs) }
             .minByOrNull { it.thresholdMin } ?: return
-        Notify.alert(this, prefs, s, a, hit.thresholdMin, oneOff = true)
+        Notify.alert(this, prefs, s, eff, hit.thresholdMin, oneOff = true)
         prefs.updateOneOffs { list -> list.filter { it.id != hit.id } }
         stopsPanel.refresh(force = true)
     }
