@@ -30,6 +30,26 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Pure layout arithmetic for [UpdateDialog], kept apart so the no-jump sizing can be tested. */
+internal object UpdateDialogLayout {
+    /**
+     * Dialog width in pixels: the screen minus [edgePx] (both side gaps together), capped at
+     * [maxWidthPx]. Never zero or negative, even on a strange tiny or zero width report.
+     */
+    fun dialogWidthPx(screenWidthPx: Int, maxWidthPx: Int, edgePx: Int): Int =
+        minOf(screenWidthPx - edgePx, maxWidthPx).coerceAtLeast(1)
+
+    /**
+     * The padding to apply for a system bar/cutout inset (left, top, right, bottom), or null
+     * when it equals [current] -- then setPadding is skipped so the view does not re-layout
+     * for an unchanged inset.
+     */
+    fun insetPaddingOrNull(current: IntArray?, left: Int, top: Int, right: Int, bottom: Int): IntArray? {
+        val next = intArrayOf(left, top, right, bottom)
+        return if (current != null && current.contentEquals(next)) null else next
+    }
+}
+
 /**
  * A newer BusEta, as the update check found it (UpdateCheck): what it brings, from the
  * release's own notes, and the answers "나중에" / "다운로드 및 설치" / "GitHub에서 보기". Update
@@ -194,32 +214,43 @@ class UpdateDialog(
             addView(column, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // Edge-to-edge dialogs draw behind the system bars: keep the card clear of them.
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+        // v0.11.1: the first padding is taken from the activity window's current insets *before*
+        // the dialog is shown, so it is never resized or re-padded right after appearing (the
+        // "jump"). The listener only reacts when the inset values actually change afterwards.
+        var appliedPadding: IntArray? = null
+        fun applyInsetPadding(insets: WindowInsetsCompat?) {
+            if (insets == null) return
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val next = UpdateDialogLayout.insetPaddingOrNull(
+                appliedPadding, bars.left, bars.top, bars.right, bars.bottom
+            ) ?: return
+            appliedPadding = next
+            scroll.setPadding(next[0], next[1], next[2], next[3])
+        }
+        applyInsetPadding(ViewCompat.getRootWindowInsets(activity.window.decorView))
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, insets ->
+            applyInsetPadding(insets)
             insets
         }
 
         val dlg = Dialog(activity)
         dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         dlg.setContentView(scroll)
+        // Size, gravity and background are set before show() so the dialog appears at its final
+        // bounds in one pass (setOnShowListener used to resize it after it was already drawn).
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.window?.setGravity(Gravity.CENTER)
+        dlg.window?.setLayout(
+            UpdateDialogLayout.dialogWidthPx(
+                activity.resources.displayMetrics.widthPixels,
+                px(440),
+                px(32)
+            ),
+            WindowManager.LayoutParams.WRAP_CONTENT
+        )
         dlg.setCanceledOnTouchOutside(false)
-        dlg.setOnShowListener {
-            val lp = dlg.window?.attributes
-            if (lp != null) {
-                lp.width = minOf(
-                    activity.resources.displayMetrics.widthPixels - px(32),
-                    px(440)
-                )
-                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-                dlg.window?.attributes = lp
-            }
-            scroll.requestApplyInsets()
-        }
         dlg.setOnDismissListener {
             cancelFlag.set(true)
             UpdateInstallStatus.listener = null
